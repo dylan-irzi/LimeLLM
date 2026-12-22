@@ -35,10 +35,20 @@ profile)
       --max-new 24 --block 128 --threads 4 --big --backend "$1" --npu-mib 1024 2>&1 | grep -E '^(EDGE|[0-9])' | sed "s/^/$1 bf16=$2 /" | tee -a results/profile.txt
   done ;;
 e2e)
-  # Orden alternado: referencia original, CPU con BF16 y NPU en cada repetición.
-  for rep in $(seq "${REPS:-3}"); do for v in "$base/bin/edgecore-rk3588 cpu 0" "bin/edgecore-npu-exp cpu 0" "bin/edgecore-npu-exp cpu 1" "bin/edgecore-npu-exp hybrid 1"; do
-    set -- $v; cool
-    EDGE_BF16=$3 python3 "${BENCH:-tools/bench.py}" --exe "$1" --model "$model" --big --recall --contexts "${CTX:-640}" \
-      --depths 50 --backend "$2" --npu-mib 768 --block "${BLOCK:-128}" --seed "$rep" --output "results/e2e-bf16_$3.jsonl"
+  # Orden intercalado para repartir temperatura y ruido. Variantes:
+  #   ref-cpu, ref-npu   ejecutable original en bin/ (no se modifica)
+  #   cpu0               experimental sin kernels propios: debe igualar a ref-cpu
+  #   cpu                experimental con kernels CPU (BF16, tanh, atención)
+  #   npu                experimental completo
+  key=870487
+  for rep in $(seq "${REPS:-3}"); do for v in ${VARIANTS:-ref-cpu ref-npu cpu npu}; do
+    exe=bin/edgecore-npu-exp on=1 backend=cpu mib=1024
+    case $v in ref-*) exe=$base/bin/edgecore-rk3588 mib=128 ;; cpu0) on=0 ;; esac
+    case $v in *npu) backend=hybrid ;; esac
+    cool; t0=$(heat)
+    out=$(EDGE_BF16=$on EDGE_ATTN=$on "$exe" --model "$model" --needle $key --depth 50 --ctx "${CTX:-2048}" --max-new "${NEW:-64}" \
+      --block "${BLOCK:-128}" --threads 4 --big --backend $backend --npu-mib $mib 2>&1) || { echo "$out" | tail -5 >&2; continue; }
+    ok=false; grep -q "^$key" <<< "$out" && ok=true
+    grep -o 'EDGECORE.*' <<< "$out" | sed "s/^EDGECORE[^{]*{/{\"variant\":\"$v\",\"rep\":$rep,\"ctx_arg\":${CTX:-2048},\"recall\":$ok,\"heat0\":$t0,\"heat1\":$(heat),/" | tee -a results/e2e.jsonl
   done; done ;;
 esac

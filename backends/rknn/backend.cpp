@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <random>
@@ -554,6 +555,14 @@ bool split_k(int k) {
     const char *v = std::getenv("EDGE_NPU_KSPLIT");
     return k >= (v ? std::atoi(v) : 4096) || k > 8192;
 }
+// Tras un límite térmico el gobernador rknpu_ondemand deja la NPU a baja frecuencia
+// aunque se enfríe. Solo se avisa: cambiarla es decisión del administrador.
+void warn_clock() {
+    unsigned long long now = 0, top = 0;
+    std::ifstream("/sys/class/devfreq/fdab0000.npu/cur_freq") >> now;
+    std::ifstream("/sys/class/devfreq/fdab0000.npu/max_freq") >> top;
+    if (now && now < top / 2) std::fprintf(stderr, "RKNN: aviso, NPU a %llu MHz de %llu MHz\n", now / 1000000, top / 1000000);
+}
 // Para medir calidad en un mismo proceso con y sin NPU.
 void edge_npu_enable(bool on) { if (state) state->enabled = on; }
 
@@ -587,7 +596,8 @@ Accelerator::Accelerator(const std::string &file, int block, uint64_t budget, bo
             // A y C del bloque completo cuentan contra el mismo presupuesto.
             if (!seen[{u->k, u->n}]++) io += uint64_t(block) * (u->dual ? 2 : 1) * (u->k + 4ull * u->n * (split_k(u->k) ? kCores : 1));
         }
-        PlanCosts costs{145, 700, .05, .1, 200};
+        // Ajustado en la placa: CPU 154 GMAC/s; NPU con dos pasadas 600 GMAC/s y 300 us por envío.
+        PlanCosts costs{154, 600, .4, 1.0, 300};
         if (!automatic) costs.cpu_gmacs = 1e-3;     // hybrid: todo lo que quepa
         edge_npu_plan(plan.data(), plan.size(), block, budget > io ? budget - io : 0, &costs);
         for (size_t i = 0; i < plan.size(); ++i) if (plan[i].selected) {
@@ -607,6 +617,7 @@ Accelerator::Accelerator(const std::string &file, int block, uint64_t budget, bo
         ++state->stats.failed;
     }
     state->stats.prepare_us = since(start);
+    warn_clock();
 }
 
 Accelerator::~Accelerator() {
