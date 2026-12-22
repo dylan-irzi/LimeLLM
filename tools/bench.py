@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import platform
 import random
+import re
 import subprocess
 import tempfile
 import time
@@ -38,6 +39,7 @@ def sample(temps):
 
 def run(cmd):
     temps = {}
+    npu = {}
     start = time.monotonic()
     # No bloquear el hijo cuando stderr contiene los detalles del cargador.
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
@@ -45,8 +47,11 @@ def run(cmd):
             try:
                 while True:
                     sample(temps)
+                    load = read(Path("/sys/kernel/debug/rknpu/load")) or ""
+                    for core, percent in re.findall(r"Core(\d+):\s*(\d+)%", load):
+                        npu[core] = max(npu.get(core, 0), int(percent))
                     try:
-                        proc.wait(timeout=0.5)
+                        proc.wait(timeout=0.2)
                         break
                     except subprocess.TimeoutExpired:
                         pass
@@ -60,7 +65,8 @@ def run(cmd):
     metrics = [json.loads(line[9:]) for line in log.splitlines() if line.startswith("EDGECORE ")]
     ok = proc.returncode == 0 and len(metrics) == 1
     return dict(exit_code=proc.returncode, elapsed_s=time.monotonic() - start,
-                peak_c=temps or None, answer=answer, error=None if ok else log[-1500:],
+                peak_c=temps or None, npu_peak_percent=npu or None,
+                answer=answer, error=None if ok else log[-1500:],
                 metrics=metrics[0] if ok else {})
 
 
@@ -74,6 +80,9 @@ def main():
     p.add_argument("--block", type=int, default=128)
     p.add_argument("--threads", type=int, default=4)
     p.add_argument("--big", action="store_true")
+    p.add_argument("--backend", choices=["cpu", "hybrid", "auto"])
+    p.add_argument("--npu-mib", type=int, default=128)
+    p.add_argument("--depths", nargs="+", type=int, default=[0, 50, 100])
     p.add_argument("--repeat", type=int, default=1)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--recall", action="store_true")
@@ -89,13 +98,15 @@ def main():
     with a.output.open("a", encoding="utf-8") as f:
         for ctx in a.contexts:
             for rep in range(a.repeat):
-                for depth in ([0, 50, 100] if a.recall else [None]):
+                for depth in (a.depths if a.recall else [None]):
                     limit = 24 if a.recall else 64
                     cmd = [str(a.exe.resolve()), "--model", str(a.model.resolve()), "--ctx",
                            str(ctx), "--kv", a.kv, "--block", str(a.block), "--threads",
                            str(a.threads), "--max-new", str(limit)]
                     if a.big:
                         cmd.append("--big")
+                    if a.backend:
+                        cmd.extend(["--backend", a.backend, "--npu-mib", str(a.npu_mib)])
                     expected = None
                     if a.recall:
                         expected = str(rng.randint(200000, 999999))
@@ -109,6 +120,8 @@ def main():
                                  and m["evaluated_tokens"] >= m["prompt_tokens"])
                     if a.recall:
                         valid = valid and m["prompt_tokens"] + limit == ctx
+                    if a.backend == "hybrid":
+                        valid = valid and m.get("npu_used", 0) > 0 and m["npu_failures"] == 0
                     correct = (valid and row["answer"] == expected) if a.recall else None
                     row.update(env, utc=stamp, command=cmd, repetition=rep, depth=depth,
                                expected=expected, valid=valid, exact_match=correct)

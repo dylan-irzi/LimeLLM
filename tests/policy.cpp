@@ -13,4 +13,7 @@ int main() {
     check_memory(budget, 2048 * MiB, o);
     try { check_length(131009, 64, 131072); return 1; } catch (const std::runtime_error &) {}
     try { check_memory(budget - 1, 2048 * MiB, o); return 2; } catch (const std::runtime_error &) {}
+    o.backend="hybrid";
+    try { check_memory(budget, 2048 * MiB, o); return 3; } catch (const std::runtime_error &) {}
+    check_memory(budget + 128 * MiB, 2048 * MiB, o);
 }

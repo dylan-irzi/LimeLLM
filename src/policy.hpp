@@ -8,6 +8,8 @@ namespace edge {
 enum class KV { f16, q8, q4 };
 
 struct Options {
+    std::string backend="cpu";
+    int npu_mib=128;
     std::string model, prompt, needle;
     int ctx = 8192, block = 128, threads = 4, limit = 64, reserve_mib = 1024;
     int depth = -1;
@@ -33,7 +35,8 @@ inline void check_length(uint64_t tokens, int limit, int ctx) {
 }
 
 inline void check_memory(uint64_t available, uint64_t weights, const Options &o) {
-    const auto extra = kv_bytes(o.ctx, o.block, o.kv) + o.reserve_mib * MiB;
+    const auto extra = kv_bytes(o.ctx, o.block, o.kv) + o.reserve_mib * MiB +
+                       (o.backend=="cpu" ? 0 : o.npu_mib * MiB);
     if (available && (available < extra || weights > available - extra))
         throw std::runtime_error("RAM compartida insuficiente para GGUF + KV + reserva. "
             "Disponibles " + std::to_string(available / MiB) + " MiB, previstos " +

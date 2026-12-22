@@ -25,6 +25,14 @@ edge::Options parse(int argc, char **argv) {
         if (++i == argc) throw std::runtime_error("Falta el valor de " + k);
         std::string v = argv[i];
         if (k == "--model") o.model = v;
+#ifdef EDGE_RKNN
+        else if (k == "--backend") {
+            if (v!="cpu" && v!="hybrid" && v!="auto")
+                throw std::runtime_error("Backend inválido");
+            o.backend=v;
+        }
+        else if (k == "--npu-mib") o.npu_mib=number(v,24,768);
+#endif
         else if (k == "--ctx") o.ctx = number(v, 256, 131072);
         else if (k == "--block") o.block = number(v, 1, 512);
         else if (k == "--threads") o.threads = number(v, 1, 64);
@@ -52,6 +60,8 @@ edge::Options parse(int argc, char **argv) {
         seen.count("--needle") != 1 || (o.depth >= 0) != !o.needle.empty() ||
         (o.prompt.empty() && o.needle.empty()) || o.limit >= o.ctx || o.block > o.ctx)
         throw std::runtime_error("Configuración inválida. Consulta --help.");
+    if (o.backend!="cpu" && o.block!=128 && o.block!=64 && o.block!=32)
+        throw std::runtime_error("Usa bloques RKNN de 32, 64 o 128");
     return o;
 }
 }
@@ -62,6 +72,9 @@ int main(int argc, char **argv) {
                      "--needle 123456 --depth 0..100)\n"
                      "  [--ctx 8192] [--max-new 64] [--block 128] [--threads 4] "
                      "[--big] [--kv f16|q8_0|q4_0] [--reserve-mib 1024]\n";
+#ifdef EDGE_RKNN
+        std::cout << "  [--backend cpu|auto|hybrid] [--npu-mib 128]\n";
+#endif
         return 0;
     }
     try {

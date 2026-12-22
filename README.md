@@ -1,8 +1,10 @@
-# EdgeCore 0.1 · Gemma 4 E2B en Linux ARM64
+# EdgeCore · Gemma 4 E2B en Linux ARM64
+
+**Orange Pi 5**. La [variante 0.2 con planificador Rust y RKNN](docs/rk3588.md) ya se ejecutó en la placa. Se verificó el uso de los tres núcleos NPU durante el prefill. La CPU sigue siendo más rápida en la prueba completa. El resto de esta guía corresponde al paquete 0.1 para CPU.
 
 Prototipo de inferencia local de texto para Orange Pi 5 de 8 GB. Usa C++17 y una revisión fijada de llama.cpp, enlace estático de los componentes de inferencia, backend CPU, pesos GGUF mapeados y embeddings por capa bajo demanda. La CLI ejecuta un turno por proceso y envía los tokens a stdout. Los avisos y las métricas JSON van a stderr.
 
-**Estado**. Hay binario AArch64 y pruebas de integración en Ubuntu x86-64 y QEMU. Falta validar la placa y llenar el contexto de 131 072 posiciones. La primera versión no incluye aceleración NPU/GPU, servicio, API, web, persistencia de sesiones ni paginación propia. Véanse [auditoría y arquitectura](docs/auditoria.md) y [pruebas](docs/pruebas.md).
+**Estado de 0.1**. Hay binario AArch64 y pruebas de integración en Ubuntu x86-64 y QEMU. El binario estático funciona también en la placa. Falta validar 131 072 posiciones. La primera versión no incluye aceleración NPU/GPU, servicio, API, web, persistencia de sesiones ni paginación propia. Véanse [auditoría y arquitectura](docs/auditoria.md) y [pruebas iniciales](docs/pruebas.md).
 
 ## Usar el paquete de Linux ARM64
 

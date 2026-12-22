@@ -1,4 +1,8 @@
 #include "policy.hpp"
+#ifdef EDGE_RKNN
+#include "accelerator.hpp"
+#include <exception>
+#endif
 #include "llama.h"
 #include "llama-ext.h"
 #include <chrono>
@@ -139,6 +143,11 @@ void generate(const Options &o) {
     const auto *vocab = llama_model_get_vocab(model.get());
     int needle_pos = -1;
     auto ids = prepare(vocab, o, needle_pos);
+#ifdef EDGE_RKNN
+    const bool automatic = o.backend=="auto";
+    const bool enabled = o.backend!="cpu" && ids.size()>=size_t(o.block)*(automatic?4:1);
+    Accelerator accel(o.model,o.block,enabled ? o.npu_mib*MiB : 0,automatic);
+#endif
 
     auto cp = llama_context_default_params();
     cp.n_ctx = o.ctx;
@@ -161,12 +170,33 @@ void generate(const Options &o) {
     if (!batch || !sampler) throw std::runtime_error("Fallo al inicializar la inferencia");
 
     const auto ready = Clock::now();
+#ifdef EDGE_RKNN
+    struct Input {
+        llama_context *ctx;
+        llama_batch_ext *batch;
+        const Tokens &ids;
+        std::exception_ptr error;
+    } input{ctx.get(),batch.get(),ids,{}};
+    int pos=edge_prefill(&input,int(ids.size()),o.block,[](void *data,int at,int n){
+        auto &in=*static_cast<Input*>(data);
+        try {
+            evaluate(in.ctx,in.batch,in.ids.data()+at,at,n,at+n==int(in.ids.size()));
+            return true;
+        } catch(...) {
+            in.error=std::current_exception();
+            return false;
+        }
+    });
+    if(input.error) std::rethrow_exception(input.error);
+    if(pos!=int(ids.size())) throw std::runtime_error("Prefill incompleto");
+#else
     int pos = 0;
     while (pos < int(ids.size())) {
         int n = std::min(o.block, int(ids.size())-pos);
         evaluate(ctx.get(), batch.get(), ids.data()+pos, pos, n, pos+n == int(ids.size()));
         pos += n;
     }
+#endif
     llama_synchronize(ctx.get());
     const auto prefetched = Clock::now();
     auto first = prefetched, last = prefetched;
@@ -190,7 +220,19 @@ void generate(const Options &o) {
     }
     const auto pre = ms(ready, prefetched);
     const auto gen = ms(first, last);
-    std::cerr << "\nEDGECORE {\"backend\":\"cpu\",\"llama_rev\":\"" << LLAMA_REV
+    std::cerr << "\nEDGECORE {";
+#ifdef EDGE_RKNN
+    const auto s=accel.stats();
+    std::cerr << "\"backend\":\"" << (s.used ? "hybrid" : "cpu")
+              << "\",\"requested\":\"" << o.backend << "\",\"npu_used\":" << s.used
+              << ",\"npu_checks\":" << s.checked << ",\"npu_failures\":" << s.failed
+              << ",\"npu_io_bytes\":" << s.bytes << ",\"npu_setup_us\":" << s.prepare_us
+              << ",\"cpu_check_us\":" << s.cpu_check_us << ",\"npu_check_us\":" << s.npu_check_us
+              << ",\"npu_warm_us\":" << s.warm_us << ",\"max_relative_l2\":" << s.worst_error << ",";
+#else
+    std::cerr << "\"backend\":\"cpu\",";
+#endif
+    std::cerr << "\"llama_rev\":\"" << LLAMA_REV
               << "\",\"ctx\":" << o.ctx << ",\"allocated_ctx\":" << llama_n_ctx_seq(ctx.get())
               << ",\"block\":" << o.block << ",\"threads\":" << o.threads
               << ",\"kv\":\"" << ggml_type_name(cp.type_k)
