@@ -23,6 +23,16 @@ Orden intercalado, cuatro hilos en los núcleos grandes, bloque 128, KV Q8_0. Me
 - Cargar los pesos INT8 añade unos 1,7 s por arranque. En un proceso de un solo uso compensa a partir de unos 650 tokens. En un servicio se paga una vez.
 - La recuperación de la clave fue correcta en todas las ejecuciones y no hubo fallos de NPU.
 - Con 5491 tokens la generación baja a 6,7–7,4 tok/s: el objetivo de 12 no se cumple con contextos largos.
+- Aguja al 50 % con contextos largos (n=1 por fila, NPU a 300 MHz, pico de 90 °C, KV Q8_0; `tools/npu/needle.sh`). Clave correcta y parada natural en las cuatro. TTFT incluye la carga del modelo:
+
+  | Tokens | Backend | Carga | Prefill | tok/s | TTFT | Generación (6 tokens) |
+  |---|---|---|---|---|---|---|
+  | 8192 | CPU | 2,9 s | 73,6 s | 111,3 | 76,5 s | 3,8 tok/s |
+  | 8192 | NPU | 9,2 s | 45,8 s | **178,8** | **55,0 s** | 7,2 tok/s |
+  | 16384 | CPU | 3,0 s | 185,1 s | 88,5 | 188,1 s | 2,5 tok/s |
+  | 16384 | NPU | 4,6 s | 138,3 s | **118,5** | **142,9 s** | 2,8 tok/s |
+
+  La ventaja de la NPU baja de +61 % a +34 %: la atención sigue en CPU y su coste crece con el cuadrado del texto. La generación se calcula con solo 6 tokens y la placa caliente: es orientativa.
 - El contexto de 131.072 se reservó completo (RSS 4,0 GiB) pero **no se llenó**.
 
 ## Límite térmico
