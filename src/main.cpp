@@ -31,7 +31,7 @@ edge::Options parse(int argc, char **argv) {
                 throw std::runtime_error("Backend inválido");
             o.backend=v;
         }
-        else if (k == "--npu-mib") o.npu_mib=number(v,24,768);
+        else if (k == "--npu-mib") o.npu_mib=number(v,24,2048);
 #endif
         else if (k == "--ctx") o.ctx = number(v, 256, 131072);
         else if (k == "--block") o.block = number(v, 1, 512);
@@ -60,8 +60,13 @@ edge::Options parse(int argc, char **argv) {
         seen.count("--needle") != 1 || (o.depth >= 0) != !o.needle.empty() ||
         (o.prompt.empty() && o.needle.empty()) || o.limit >= o.ctx || o.block > o.ctx)
         throw std::runtime_error("Configuración inválida. Consulta --help.");
+#ifdef EDGE_NPU2
+    if (o.backend!="cpu" && (o.block<32 || o.block%32))
+        throw std::runtime_error("Usa bloques RKNN múltiplos de 32");
+#else
     if (o.backend!="cpu" && o.block!=128 && o.block!=64 && o.block!=32)
         throw std::runtime_error("Usa bloques RKNN de 32, 64 o 128");
+#endif
     return o;
 }
 }
