@@ -91,7 +91,7 @@ int main(int argc, char **argv) {
                      "  [--ctx 8192] [--max-new 64] [--block 128] [--threads 4] "
                      "[--big] [--kv f16|q8_0|q4_0] [--reserve-mib 1024]\n";
 #ifdef EDGE_RKNN
-        std::cout << "  [--backend cpu|auto|hybrid] [--npu-mib 128]\n"
+        std::cout << "  [--backend cpu|auto|hybrid] [--npu-mib 1024]\n"
                      "  [--question TEXTO] [--kv-cache RUTA] [--disk]\n";
 #endif
         return 0;

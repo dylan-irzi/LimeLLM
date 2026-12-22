@@ -9,7 +9,7 @@ enum class KV { f16, q8, q4 };
 
 struct Options {
     std::string backend="cpu";
-    int npu_mib=128;
+    int npu_mib=1024;    // con 128 el prefill de 8192 tokens tarda 52 s en vez de 29
     std::string model, prompt, needle;
     std::string question;       // pregunta sobre --file o --needle
     std::string cache;          // KV del documento en disco

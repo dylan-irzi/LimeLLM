@@ -83,6 +83,6 @@ Guarda la KV del documento tras leerlo. Otra pregunta sobre el mismo texto la ca
 
 ## Reproducir
 
-`KEY=870487 DEPTH=50 bash tools/npu/long-context.sh 8192 --backend hybrid --npu-mib 1024 [--kv-cache RUTA] [--question TEXTO]`
+`KEY=870487 DEPTH=50 bash tools/npu/long-context.sh 8192 --backend auto [--kv-cache RUTA] [--question TEXTO]`
 
 `--disk` requiere `--backend cpu`.

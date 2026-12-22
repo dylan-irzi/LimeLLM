@@ -18,4 +18,5 @@ g++ "${flags[@]}" benchmarks/npu/npu_bench.cpp -lrknnrt -pthread -o bin/npu-benc
 g++ "${flags[@]}" -c backends/rknn/backend.cpp -o bin/backend.o
 g++ "${flags[@]}" src/{main,engine,platform}.cpp bin/backend.o "${libs[@]}" -o bin/edgecore-npu-exp
 g++ "${flags[@]}" benchmarks/npu/quality.cpp bin/backend.o "${libs[@]}" -o bin/npu-quality
+g++ "${flags[@]}" benchmarks/npu/decode_batch.cpp bin/backend.o "${libs[@]}" -o bin/decode-batch
 bin/kernels-test
