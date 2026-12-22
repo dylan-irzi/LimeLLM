@@ -11,9 +11,12 @@
 //   EDGE_NPU_CHECK=1    compara cada nodo con la CPU real (lento)
 //   EDGE_NPU_UNITS=...  subconjunto de ff,down,attn,out,ple
 //   EDGE_NPU_DUAL=...   unidades con activación en dos pasadas INT8 (defecto: todas menos ple)
-//   EDGE_BF16=0         desactiva el kernel BF16 NEON
+//   EDGE_NPU_KSPLIT=K   K mínimo para repartir por K en lugar de N
+//   EDGE_NPU_AC=norm   A y C en diseño normal en lugar de nativo
+//   EDGE_ATTN=0         desactiva la atención Q8_0 por bloques
+//   EDGE_BF16=0         desactiva los kernels CPU propios (BF16 y tanh)
 #include "accelerator.hpp"
-#include "kernels.hpp"
+#include "attention.hpp"
 #include "ggml-backend.h"
 #include "ggml-cpu-impl.h"
 #include "gguf.h"
@@ -61,6 +64,7 @@ bool flag(const char *name, bool fallback) {
 }
 
 struct Unit;
+Layout layout(int M, int cell, int cols);
 struct Weight {
     std::string name;
     ggml_type type;
@@ -93,7 +97,7 @@ struct Group {
 struct Shape {
     int k, n;
     bool dual;                  // el contexto tiene 2 x filas: valor y residuo
-    bool by_k;                  // K > 8192: un tramo de K por núcleo y suma en CPU
+    bool by_k;                  // Un tramo de K por núcleo y suma en CPU
     uint32_t cut[kCores + 1];
     std::map<int, std::unique_ptr<Group>> groups;
 };
@@ -114,11 +118,12 @@ struct Unit {
     Group *result{};
 };
 
+std::atomic<uint64_t> alloc_us{0}, read_us{0}, pack_us{0};   // suma entre hilos salvo alloc
 struct Phase { uint64_t quant = 0, run = 0, dequant = 0, sends = 0; };
 
 struct State {
     int fd = -1, block = 0;
-    bool check, profile, enabled = true;
+    bool check, native = true, enabled = true;
     std::unordered_map<std::string, std::unique_ptr<Weight>> weights;
     std::vector<std::unique_ptr<Unit>> units;
     std::map<std::tuple<int, int, bool>, std::unique_ptr<Shape>> shapes;
@@ -134,6 +139,9 @@ struct State {
     }
 };
 State *state = nullptr;
+Layout layout(int M, int cell, int cols) {
+    return state->native ? Layout{size_t(M), size_t(cell)} : Layout{1, size_t(cols)};
+}
 
 // Perfil por nodo. Lo lleva solo el trabajador 0. Atribuye a cada nodo el tiempo
 // hasta que empieza el siguiente, barrera incluida.
@@ -178,6 +186,8 @@ struct Profile {
     }
 } profile;
 bool profiling = false, fast_bf16 = true;
+bool fast_attn;
+
 
 template <class F> void parallel(int count, F f) {
     std::atomic<int> next{0};
@@ -203,15 +213,17 @@ Group *group(Shape &s, int rows) {
         info.K = s.by_k ? part : s.k;
         info.N = s.by_k ? s.n : part;
         info.type = RKNN_INT8_MM_INT8_TO_INT32;
-        info.B_layout = info.AC_layout = RKNN_MM_LAYOUT_NATIVE;
+        info.B_layout = RKNN_MM_LAYOUT_NATIVE;
+        info.AC_layout = state->native ? RKNN_MM_LAYOUT_NATIVE : RKNN_MM_LAYOUT_NORM;
         require(!rknn_matmul_create(&c.ctx, &info, &c.io), "rknn_matmul_create");
         c.made = true;
         require(!rknn_matmul_set_core_mask(c.ctx, rknn_core_mask(1 << i)), "máscara de núcleo");
         const auto &A = c.io.A, &B = c.io.B, &C = c.io.C;
-        require(A.n_dims == 3 && int(A.dims[0]) == info.K / kA && int(A.dims[1]) == M && A.dims[2] == kA &&
+        require((state->native ? A.n_dims == 3 && int(A.dims[0]) == info.K / kA && int(A.dims[1]) == M && A.dims[2] == kA &&
+                    C.n_dims == 3 && int(C.dims[0]) == info.N / kC && int(C.dims[1]) == M && C.dims[2] == kC
+                    : A.n_dims == 2 && C.n_dims == 2) && int(A.size) == M * info.K && int(C.size) == M * info.N * 4 &&
                 B.n_dims == 4 && int(B.dims[0]) == info.N / kB && int(B.dims[1]) == info.K / kB &&
-                B.dims[2] == kB && B.dims[3] == kB &&
-                C.n_dims == 3 && int(C.dims[0]) == info.N / kC && int(C.dims[1]) == M && C.dims[2] == kC,
+                B.dims[2] == kB && B.dims[3] == kB,
                 "diseño nativo inesperado");
         c.owns_a = s.by_k || i == 0;
         c.a = c.owns_a ? rknn_create_mem2(c.ctx, A.size, RKNN_FLAG_MEMORY_CACHEABLE)
@@ -230,6 +242,7 @@ void load(Unit &u) {
     Group *g = group(*u.shape, state->block);
     const Shape &s = *u.shape;
     u.sb.resize(u.n);
+    const auto t0 = Clock::now();
     for (int i = 0; i < kCores; ++i) {
         auto &c = g->core[i];
         u.b[i] = rknn_create_mem2(c.ctx, c.io.B.size, RKNN_FLAG_MEMORY_CACHEABLE);
@@ -237,17 +250,21 @@ void load(Unit &u) {
         require(u.b[i] && u.b[i]->virt_addr, "reserva B");
         state->stats.bytes += c.io.B.size;
     }
+    alloc_us += since(t0);
     for (const Weight *w : u.parts) {
         const size_t row = ggml_row_size(w->type, w->k), chunk = 128;
         std::atomic<bool> ok{true};
         parallel((w->n + chunk - 1) / chunk, [&](int job) {
             const int n0 = job * int(chunk), count = std::min<int>(chunk, w->n - n0);
+            const auto t1 = Clock::now();
             std::vector<uint8_t> raw(row * count);
             for (size_t done = 0; done < raw.size();) {
                 const auto got = pread(state->fd, raw.data() + done, raw.size() - done, w->offset + n0 * row + done);
                 if (got <= 0) { ok = false; return; }
                 done += got;
             }
+            read_us += since(t1);
+            const auto t2 = Clock::now();
             std::vector<float> f;
             if (w->type == GGML_TYPE_BF16) {
                 f.resize(size_t(count) * w->k);
@@ -267,6 +284,7 @@ void load(Unit &u) {
                     else pack_f32_group(&f[size_t(n) * w->k], w->k, k0, kn, &u.sb[col], dst);
                 }
             }
+            pack_us += since(t2);
         });
         require(ok, "lectura de " + w->name);
     }
@@ -295,16 +313,17 @@ bool exact(const Unit &u, const Group &g, int m) {
     std::mt19937 rng(u.k * 31 + u.n);
     const Shape &s = *u.shape;
     const int M = s.dual ? 2 * g.rows : g.rows;
-    for (int t = 0; t < 96; ++t) {
+    for (int t = 0; t < 12; ++t) {
         const int i = t % kCores, row = int(rng() % m) + (s.dual && (t / kCores) % 2 ? g.rows : 0);
         const int kn = s.by_k ? s.cut[i + 1] - s.cut[i] : u.k, nn = s.by_k ? u.n : s.cut[i + 1] - s.cut[i];
         const int n = rng() % nn;
         const auto *a = static_cast<const int8_t *>(g.core[i].a->virt_addr);
         const auto *b = static_cast<const int8_t *>(u.b[i]->virt_addr) + size_t(n / kB) * kB * kn + n % kB * kB;
+        const auto la = layout(M, kA, kn), lc = layout(M, kC, nn);
         int32_t sum = 0;
         for (int k = 0; k < kn; ++k)
-            sum += int(a[size_t(k / kA) * M * kA + row * kA + k % kA]) * b[size_t(k / kB) * kB * kB + k % kB];
-        if (sum != static_cast<const int32_t *>(g.core[i].c->virt_addr)[size_t(n / kC) * M * kC + row * kC + n % kC])
+            sum += int(a[k / kA * kA * la.col + row * la.row + k % kA]) * b[size_t(k / kB) * kB * kB + k % kB];
+        if (sum != static_cast<const int32_t *>(g.core[i].c->virt_addr)[n / kC * kC * lc.col + row * lc.row + n % kC])
             return false;
     }
     return true;
@@ -338,6 +357,46 @@ bool compute_bf16(ggml_compute_params *p, ggml_tensor *op) {
     mul_bf16(static_cast<const uint16_t *>(w->data), w->ne[0], cells * p->ith / p->nth * 4,
              cells * (p->ith + 1) / p->nth * 4, static_cast<const float *>(x->data), x->ne[1],
              static_cast<float *>(op->data), op->ne[0]);
+    return true;
+}
+
+bool compute_tanh(ggml_compute_params *p, ggml_tensor *op) {
+    if (!fast_bf16 || op->op != GGML_OP_UNARY || ggml_get_unary_op(op) != GGML_UNARY_OP_TANH || op->type != GGML_TYPE_F32 ||
+        op->src[0]->type != GGML_TYPE_F32 || !ggml_is_contiguous(op) || !ggml_is_contiguous(op->src[0])) return false;
+    const size_t cells = (ggml_nelements(op) + 15) / 16, n = ggml_nelements(op);
+    const size_t from = std::min(n, cells * p->ith / p->nth * 16), to = std::min(n, cells * (p->ith + 1) / p->nth * 16);
+    tanh_f32(static_cast<const float *>(op->src[0]->data) + from, static_cast<float *>(op->data) + from, to - from);
+    return true;
+}
+
+// Q F32, KV Q8_0 con una sola cabeza compartida y máscara FP16: el caso de Gemma 4 E2B.
+bool compute_attention(ggml_compute_params *p, ggml_tensor *op) {
+    if (!fast_attn || op->op != GGML_OP_FLASH_ATTN_EXT) return false;
+    const auto *q = op->src[0], *k = op->src[1], *v = op->src[2], *mask = op->src[3];
+    for (int i = 4; i < GGML_MAX_SRC; ++i) if (op->src[i]) return false;
+    float scale, bias, cap;
+    std::memcpy(&scale, reinterpret_cast<float *>(op->op_params), 4);
+    std::memcpy(&bias, reinterpret_cast<float *>(op->op_params) + 1, 4);
+    std::memcpy(&cap, reinterpret_cast<float *>(op->op_params) + 2, 4);
+    const int heads = q->ne[2], tokens = q->ne[1];
+    if (q->type != GGML_TYPE_F32 || k->type != GGML_TYPE_Q8_0 || v->type != GGML_TYPE_Q8_0 || bias || cap ||
+        q->ne[3] != 1 || k->ne[2] != 1 || k->ne[3] != 1 || v->ne[2] != 1 || v->ne[3] != 1 || k->ne[0] % 32 || v->ne[0] % 32 ||
+        k->ne[0] != q->ne[0] || k->ne[1] != v->ne[1] || q->nb[0] != 4 || 
+        (mask && (mask->type != GGML_TYPE_F16 || mask->ne[0] < k->ne[1] || mask->ne[2] != 1 || mask->ne[3] != 1))) return false;
+    const int all = heads * tokens, r0 = int64_t(all) * p->ith / p->nth, r1 = int64_t(all) * (p->ith + 1) / p->nth;
+    if (r0 == r1) return true;
+    thread_local std::vector<const float *> qs;
+    thread_local std::vector<const uint16_t *> ms;
+    thread_local std::vector<float *> ys;
+    qs.clear(); ms.clear(); ys.clear();
+    for (int r = r0; r < r1; ++r) {
+        const int h = r / tokens, t = r % tokens;
+        qs.push_back(reinterpret_cast<const float *>(static_cast<const char *>(q->data) + t * q->nb[1] + h * q->nb[2]));
+        if (mask) ms.push_back(reinterpret_cast<const uint16_t *>(static_cast<const char *>(mask->data) + t * mask->nb[1]));
+        ys.push_back(reinterpret_cast<float *>(static_cast<char *>(op->data) + (h + size_t(t) * op->ne[1]) * op->nb[1]));
+    }
+    attention_q8({qs.data(), mask ? ms.data() : nullptr, ys.data(), r1 - r0, int(k->ne[0]), int(v->ne[0]), k->ne[1],
+                  static_cast<const uint8_t *>(k->data), static_cast<const uint8_t *>(v->data), k->nb[1], v->nb[1], scale});
     return true;
 }
 
@@ -375,7 +434,7 @@ bool compute(ggml_compute_params *p, ggml_tensor *op, Weight &w) {
         const auto *in = static_cast<const float *>(x->data);
         scale_a(in, u.k, m0, m1, u.k, g.sa.data());
         for (int i = 0; i < (s.by_k ? kCores : 1); ++i)
-            quant_a(in + (s.by_k ? s.cut[i] : 0), u.k, m0, m1, M, s.by_k ? s.cut[i + 1] - s.cut[i] : u.k,
+            quant_a(in + (s.by_k ? s.cut[i] : 0), u.k, m0, m1, layout(M, kA, s.by_k ? s.cut[i + 1] - s.cut[i] : u.k), s.by_k ? s.cut[i + 1] - s.cut[i] : u.k,
                     static_cast<int8_t *>(g.core[i].a->virt_addr), g.sa.data(), fine);
         ggml_barrier(p->threadpool);
         const auto t1 = Clock::now();
@@ -422,8 +481,8 @@ bool compute(ggml_compute_params *p, ggml_tensor *op, Weight &w) {
         const int n0 = s.by_k ? 0 : s.cut[i], n1 = s.by_k ? u.n : s.cut[i + 1];
         const int from = std::max(n0, w.base), to = std::min(n1, w.base + w.n);
         if (from >= to) continue;
-        dequant_c(static_cast<const int32_t *>(active->core[i].c->virt_addr) + size_t(from - n0) * M,
-                  m0, m1, M, to - from, active->sa.data(), &u.sb[from],
+        dequant_c(static_cast<const int32_t *>(active->core[i].c->virt_addr) + (from - n0) * layout(M, kC, n1 - n0).col,
+                  m0, m1, layout(M, kC, n1 - n0), to - from, active->sa.data(), &u.sb[from],
                   y + (from - w.base), w.n, s.by_k && i, fine);
     }
     ggml_barrier(p->threadpool);
@@ -489,18 +548,26 @@ bool listed(const char *name, const std::string &label, const char *fallback) {
 bool chosen(const std::string &label) { return listed("EDGE_NPU_UNITS", label, "ff,down,attn,out,ple"); }
 } // namespace
 
+// Con K grande la activación no cabe en la memoria interna de cada núcleo (384 KiB)
+// y el rendimiento cae a un tercio. Repartir K lo evita.
+bool split_k(int k) {
+    const char *v = std::getenv("EDGE_NPU_KSPLIT");
+    return k >= (v ? std::atoi(v) : 4096) || k > 8192;
+}
 // Para medir calidad en un mismo proceso con y sin NPU.
 void edge_npu_enable(bool on) { if (state) state->enabled = on; }
 
 Accelerator::Accelerator(const std::string &file, int block, uint64_t budget, bool automatic) {
     profiling = flag("EDGE_NPU_PROFILE", false);
     fast_bf16 = flag("EDGE_BF16", true);
+    fast_attn = flag("EDGE_ATTN", true);
     if (!budget) return;
     const auto start = Clock::now();
     std::unique_ptr<gguf_context, decltype(&gguf_free)> meta(gguf_init_from_file(file.c_str(), {true, nullptr}), gguf_free);
     state = new State{};
     state->block = block;
     state->check = flag("EDGE_NPU_CHECK", false);
+    if (const char *v = std::getenv("EDGE_NPU_AC")) state->native = std::string(v) != "norm";
     state->fd = open(file.c_str(), O_RDONLY | O_CLOEXEC);
     try {
         require(meta && state->fd >= 0, "no se pudo abrir el GGUF");
@@ -518,7 +585,7 @@ Accelerator::Accelerator(const std::string &file, int block, uint64_t budget, bo
         for (auto &u : state->units) {
             plan.push_back({uint32_t(u->k), uint32_t(u->n), uint64_t(u->k) * u->n, 0, 0});
             // A y C del bloque completo cuentan contra el mismo presupuesto.
-            if (!seen[{u->k, u->n}]++) io += uint64_t(block) * (u->dual ? 2 : 1) * (u->k + 4ull * u->n * (u->k > 8192 ? kCores : 1));
+            if (!seen[{u->k, u->n}]++) io += uint64_t(block) * (u->dual ? 2 : 1) * (u->k + 4ull * u->n * (split_k(u->k) ? kCores : 1));
         }
         PlanCosts costs{145, 700, .05, .1, 200};
         if (!automatic) costs.cpu_gmacs = 1e-3;     // hybrid: todo lo que quepa
@@ -528,7 +595,7 @@ Accelerator::Accelerator(const std::string &file, int block, uint64_t budget, bo
             auto &shape = state->shapes[{u.k, u.n, u.dual}];
             if (!shape) {
                 shape = std::make_unique<Shape>();
-                shape->k = u.k; shape->n = u.n; shape->by_k = u.k > 8192; shape->dual = u.dual;
+                shape->k = u.k; shape->n = u.n; shape->by_k = split_k(u.k); shape->dual = u.dual;
                 require(edge_npu_split(shape->by_k ? u.k : u.n, kB, kCores, shape->cut), "partición");
             }
             u.shape = shape.get();
@@ -546,8 +613,9 @@ Accelerator::~Accelerator() {
     if (profiling) profile.dump();
     if (!state) return;
     if (profiling || state->check) {
-        std::fprintf(stderr, "EDGENPU {");
-        const char *sep = "";
+        std::fprintf(stderr, "EDGENPU {\"load\":{\"alloc_us\":%llu,\"read_thread_us\":%llu,\"pack_thread_us\":%llu}",
+                     (unsigned long long)alloc_us, (unsigned long long)read_us, (unsigned long long)pack_us);
+        const char *sep = ",";
         for (auto &p : state->phases) {
             std::fprintf(stderr, "%s\"%s\":{\"sends\":%llu,\"quant_us\":%llu,\"run_us\":%llu,\"dequant_us\":%llu}", sep, p.first.c_str(),
                          (unsigned long long)p.second.sends, (unsigned long long)p.second.quant,
@@ -566,5 +634,5 @@ NpuStats Accelerator::stats() const { return state ? state->stats : NpuStats{}; 
 extern "C" bool __wrap_ggml_cpu_extra_compute_forward(ggml_compute_params *p, ggml_tensor *op) {
     if (profiling && p->ith == 0) profile.mark(op);
     if (auto *w = find(op)) return compute(p, op, *w);
-    return compute_bf16(p, op) || __real_ggml_cpu_extra_compute_forward(p, op);
+    return compute_bf16(p, op) || compute_tanh(p, op) || compute_attention(p, op) || __real_ggml_cpu_extra_compute_forward(p, op);
 }

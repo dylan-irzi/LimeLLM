@@ -1,5 +1,5 @@
 // Contrasta los kernels con un cálculo directo. Mismo código en x86 y ARM64.
-#include "kernels.hpp"
+#include "attention.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <random>
@@ -35,7 +35,7 @@ int main() {
         for (int m0 = 0; m0 < M; m0 += 4) {             // tramos como en los hilos
             const int m1 = std::min(M, m0 + 4);
             scale_a(x.data(), K, m0, m1, K, sa.data());
-            quant_a(x.data(), K, m0, m1, T, K, A.data(), sa.data(), F);
+            quant_a(x.data(), K, m0, m1, {size_t(T), kA}, K, A.data(), sa.data(), F);
         }
         for (int m = 0; m < M; ++m) for (int k = 0; k < K; ++k) {
             double v = A[k / 16 * T * 16 + m * 16 + k % 16];
@@ -47,7 +47,7 @@ int main() {
             for (int k = 0; k < K; ++k) s += A[k / 16 * T * 16 + m * 16 + k % 16] * B[n / 32 * 32 * K + k / 32 * 1024 + n % 32 * 32 + k % 32];
             C[n / 4 * T * 4 + m * 4 + n % 4] = s;
         }
-        for (int part = 0; part < 2; ++part) dequant_c(C.data(), 0, M, T, N, sa.data(), sb.data(), y.data(), N, part, F);
+        for (int part = 0; part < 2; ++part) dequant_c(C.data(), 0, M, {size_t(T), kC}, N, sa.data(), sb.data(), y.data(), N, part, F);
         double d = 0, s = 0;
         for (int m = 0; m < M; ++m) for (int n = 0; n < N; ++n) {
             double e = 0;
@@ -55,6 +55,16 @@ int main() {
             d += (e - y[m * N + n] / 2) * (e - y[m * N + n] / 2); s += e * e;
         }
         check(std::sqrt(d / s) < (dual ? .01 : .05), "Y");
+        // El diseño normal debe dar los mismos valores.
+        std::vector<int8_t> An(T * K);
+        std::vector<int32_t> Cn(T * N);
+        std::vector<float> y2(M * N);
+        quant_a(x.data(), K, 0, M, {1, size_t(K)}, K, An.data(), sa.data(), F);
+        for (int m = 0; m < M; ++m) for (int k = 0; k < K; ++k) for (int f = 0; f <= F; f += R)
+            check(An[(m + f) * K + k] == A[k / 16 * T * 16 + (m + f) * 16 + k % 16], "A normal");
+        for (int m = 0; m < T; ++m) for (int n = 0; n < N; ++n) Cn[m * N + n] = C[n / 4 * T * 4 + m * 4 + n % 4];
+        for (int part = 0; part < 2; ++part) dequant_c(Cn.data(), 0, M, {1, size_t(N)}, N, sa.data(), sb.data(), y2.data(), N, part, F);
+        check(y2 == y, "C normal");
         std::vector<uint16_t> bf(N * K);
         for (int i = 0; i < N * K; ++i) { uint32_t b; std::memcpy(&b, &w[i], 4); bf[i] = b >> 16; }
         mul_bf16(bf.data(), K, 0, 28, x.data(), M, y.data(), N);
@@ -64,6 +74,52 @@ int main() {
             for (int k = 0; k < K; ++k) { const double t = double(x[m * K + k]) * bf16(bf[n * K + k]); e += t; a += std::fabs(t); }
             check(std::fabs(e - y[m * N + n]) <= a * 1e-6 + 1e-6, "BF16");
         }
+    }
+    std::vector<float> in, out;
+    for (float v = -12; v < 12; v += .00137f) in.push_back(v);
+    in.push_back(1e-6f); in.push_back(-1e-6f); in.push_back(0); in.push_back(100);
+    out.resize(in.size());
+    tanh_f32(in.data(), out.data(), in.size());
+    for (size_t i = 0; i < in.size(); ++i) check(std::fabs(out[i] - std::tanh(double(in[i]))) < 3e-7, "tanh");
+    // Atención: máscara causal, filas sin claves visibles al principio y nq no múltiplo de 4.
+    for (int nq : {1, 7, 70}) for (int nkv : {1, 64, 203}) {
+        const int dk = 256, dv = 256, nb = dk / 32;
+        std::normal_distribution<float> g(0, 1);
+        std::vector<float> q(nq * dk), out2(nq * dv);
+        std::vector<Q8Block> K(nkv * nb), V(nkv * nb);
+        std::vector<uint16_t> mask(nq * nkv);
+        for (auto &e : q) e = g(rng);
+        for (auto *t : {&K, &V}) for (auto &b : *t) { b.d = 0x2400 + rng() % 512; for (auto &e : b.q) e = int(rng() % 255) - 127; }
+        std::vector<const float *> qp(nq);
+        std::vector<const uint16_t *> mp(nq);
+        std::vector<float *> op(nq);
+        for (int i = 0; i < nq; ++i) {
+            for (int k = 0; k < nkv; ++k) mask[i * nkv + k] = k > nkv - nq + i || (k < nkv / 2 && i % 3 == 1) ? 0xFC00 : 0;
+            mask[i * nkv + nkv - 1] = 0;
+            qp[i] = &q[i * dk]; mp[i] = &mask[i * nkv]; op[i] = &out2[i * dv];
+        }
+        attention_q8({qp.data(), mp.data(), op.data(), nq, dk, dv, nkv, reinterpret_cast<uint8_t *>(K.data()),
+                      reinterpret_cast<uint8_t *>(V.data()), size_t(nb) * 34, size_t(nb) * 34, .5f});
+        double d = 0, n = 0;
+        for (int i = 0; i < nq; ++i) {
+            std::vector<double> s(nkv, -1e300), y(dv);
+            double best = -1e300, sum = 0;
+            for (int k = 0; k < nkv; ++k) if (!mask[i * nkv + k]) {
+                double a = 0;
+                for (int b = 0; b < nb; ++b) {
+                    const double dq = peak(&q[i * dk + b * 32], 32) / 127, dk2 = half_to_float(K[k * nb + b].d);
+                    for (int e = 0; e < 32; ++e) a += std::nearbyint(q[i * dk + b * 32 + e] / dq) * dq * dk2 * K[k * nb + b].q[e];
+                }
+                best = std::max(best, s[k] = a * .5);
+            }
+            for (int k = 0; k < nkv; ++k) if (!mask[i * nkv + k]) {
+                const double e = std::exp(s[k] - best);
+                sum += e;
+                for (int c = 0; c < dv; ++c) y[c] += e * half_to_float(V[k * nb + c / 32].d) * V[k * nb + c / 32].q[c % 32];
+            }
+            for (int c = 0; c < dv; ++c) { const double r = y[c] / sum, e = out2[i * dv + c] - r; d += e * e; n += r * r; }
+        }
+        check(std::sqrt(d / n) < 1e-4, "atención");
     }
     std::puts("kernels OK");
 }

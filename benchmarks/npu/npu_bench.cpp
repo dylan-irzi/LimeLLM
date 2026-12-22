@@ -2,7 +2,7 @@
 //   npu_bench caps                         combinaciones admitidas y exactitud
 //   npu_bench sweep [--types int8,fp16,int4] [--shapes 1536x6144,...] [--m 1,2,...]
 //        [--cores 3] [--layout native|norm] [--mem cache|nocache] [--sync auto|manual]
-//        [--reps 30] [--submit big|little] [--max-c 75]
+//        [--reps 30] [--warm 300] [--submit big|little] [--max-c 75]
 //   npu_bench mem                          ancho de banda CPU sobre buffers RKNN
 // Datos sintéticos enteros con resultado conocido. No usa pesos del modelo.
 #include "kernels.hpp"
@@ -23,6 +23,7 @@
 #include <stdexcept>
 #include <string>
 #include <sys/resource.h>
+#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -88,9 +89,9 @@ struct Mat {
         for (auto *m : {a, b, c}) if (m) rknn_destroy_mem(ctx, m);
         if (made) rknn_matmul_destroy(ctx);
     }
-    int create(rknn_matmul_type t, int M, int K, int N, int mask, bool native) {
+    int create(rknn_matmul_type t, int M, int K, int N, int mask, bool native, bool bnative = true) {
         info.M = M; info.K = K; info.N = N; info.type = t;
-        info.B_layout = info.AC_layout = native;
+        info.B_layout = bnative; info.AC_layout = native;
         auto t0 = Clock::now();
         int rc = rknn_matmul_create(&ctx, &info, &io);
         if (rc) return rc;
@@ -201,8 +202,18 @@ static int caps() {
     for (auto &x : B) x = int(rng() % 15) - 7;
     for (const auto &k : kinds) for (int mask : {1, 2, 4, 3, 7}) {
         if (mask != 1 && k.type != RKNN_INT8_MM_INT8_TO_INT32 && k.type != RKNN_FLOAT16_MM_FLOAT16_TO_FLOAT16) continue;
+        // El runtime 2.3.2 llama a abort() con algunos tipos. Un proceso por caso.
+        std::fflush(stdout);
+        const pid_t child = fork();
+        if (child) {
+            int st = 0;
+            waitpid(child, &st, 0);
+            if (!WIFEXITED(st)) std::printf("{\"test\":\"caps\",\"type\":\"%s\",\"mask\":%d,\"crash_signal\":%d}\n", k.name, mask, WTERMSIG(st));
+            continue;
+        }
+        {
         Mat m;
-        int create = m.create(k.type, M, K, N, mask, false), bind = -99, run = -99;
+        int create = m.create(k.type, M, K, N, mask, false, false), bind = -99, run = -99;
         double err = NAN, corr = NAN;
         if (!create && m.alloc(RKNN_FLAG_MEMORY_CACHEABLE)) {
             for (size_t i = 0; i < A.size(); ++i) put(m.a->virt_addr, k.a, i, A[i]);
@@ -228,6 +239,8 @@ static int caps() {
                     "\"rel_l2\":%s,\"corr\":%s}\n", k.name, mask, create, bind, run,
                     num(err).c_str(), num(corr).c_str());
         std::fflush(stdout);
+        }
+        _exit(0);
     }
     return 0;
 }
@@ -246,7 +259,7 @@ static std::vector<uint8_t> fake_q4(int K, int N, std::mt19937 &rng) {
 struct Opt {
     std::string types = "int8,fp16,int4", shapes = "1536x6144,1536x12288,6144x1536,12288x1536,1536x2048,2048x1536,1536x4096,4096x1536",
                 ms = "1,2,4,8,16,32,64,128,256,512", layout = "native", mem = "cache", sync = "auto", submit = "big", split = "n";
-    int cores = 3, reps = 30, share = 1;
+    int cores = 3, reps = 30, share = 1, warm = 300;
     double maxc = 75;
 };
 static std::vector<std::string> parts(const std::string &s, char c = ',') {
@@ -286,7 +299,7 @@ static void sweep_case(const Opt &o, const std::string &type, int M, int K, int 
     // Pesos: ruta real Q4_0 -> INT8 nativo. Para FP16/INT4 se rellena con ruido.
     double scales = 0, pack = 0;
     std::vector<uint8_t> w;
-    if (i8 && native) {
+    if (i8) {
         w = fake_q4(K, N, rng);
         const size_t rb = size_t(K / 32) * kQ4Block;
         auto t0 = Clock::now();
@@ -317,16 +330,19 @@ static void sweep_case(const Opt &o, const std::string &type, int M, int K, int 
     Stat qa, sync, run, dq, total, slow;
     double cold = 0;
     int ok = 0;
-    for (int rep = -1; rep < o.reps; ++rep) {
+    const auto begin = Clock::now();
+    for (int rep = -1; rep < o.reps;) {
+        // Tras la primera (fría) se descartan ejecuciones durante warm ms: los
+        // gobernadores ondemand tardan en subir NPU y DRAM desde 300/528 MHz.
         auto t0 = Clock::now();
         cpu.run([&](int t) {
             const int T = cpu.size(), m0 = (M * t / T + 3) / 4 * 4, m1 = t + 1 == T ? M : std::min(M, (M * (t + 1) / T + 3) / 4 * 4);
             if (m0 >= m1) return;
-            if (i8 && native) scale_a(x.data(), K, m0, m1, K, sa.data());
+            if (i8) scale_a(x.data(), K, m0, m1, K, sa.data());
             for (int i = 0; i < (byk ? o.cores : share ? 1 : o.cores); ++i) {
                 auto *a = mats[i]->a->virt_addr;
                 const int k0 = byk ? at[i] : 0, kn = byk ? at[i + 1] - at[i] : K;
-                if (i8 && native) quant_a(&x[k0], K, m0, m1, M, kn, static_cast<int8_t *>(a), sa.data());
+                if (i8) quant_a(&x[k0], K, m0, m1, native ? Layout{size_t(M), kA} : Layout{1, size_t(kn)}, kn, static_cast<int8_t *>(a), sa.data());
 #if defined(__aarch64__)
                 else if (!i8 && !i4) for (int m = m0; m < m1; ++m) for (int k = 0; k < kn; k += 8) {
                     const float *s = &x[size_t(m) * K + k0 + k];
@@ -334,7 +350,7 @@ static void sweep_case(const Opt &o, const std::string &type, int M, int K, int 
                               vcvt_high_f16_f32(vcvt_f16_f32(vld1q_f32(s)), vld1q_f32(s + 4)));
                 }
 #endif
-                else if (rep < 0 && t == 0) for (size_t j = 0; j < mats[i]->io.A.size; ++j) static_cast<int8_t *>(a)[j] = int8_t(j * 37);
+                else if (!cold && t == 0) for (size_t j = 0; j < mats[i]->io.A.size; ++j) static_cast<int8_t *>(a)[j] = int8_t(j * 37);
             }
         });
         auto t1 = Clock::now();
@@ -358,7 +374,7 @@ static void sweep_case(const Opt &o, const std::string &type, int M, int K, int 
             for (int i = 0; i < o.cores; ++i) {
                 const void *c = mats[i]->c->virt_addr;
                 const int n0 = byk ? 0 : at[i], nn = byk ? N : at[i + 1] - at[i];
-                if (i8 && native) dequant_c(static_cast<const int32_t *>(c), m0, m1, M, nn, sa.data(), &sb[n0], &y[n0], N, byk && i);
+                if (i8) dequant_c(static_cast<const int32_t *>(c), m0, m1, native ? Layout{size_t(M), kC} : Layout{1, size_t(nn)}, nn, sa.data(), &sb[n0], &y[n0], N, byk && i);
 #if defined(__aarch64__)
                 else if (!i8 && !i4) for (int m = m0; m < m1; ++m) for (int n = 0; n < nn; n += 8) {
                     // C nativo FP16 en RK3588: [N/8][M][8]
@@ -372,7 +388,12 @@ static void sweep_case(const Opt &o, const std::string &type, int M, int K, int 
             }
         });
         auto t5 = Clock::now();
-        if (rep < 0) { cold = us(t0, t5); continue; }
+        if (rep < 0) {
+            if (!cold) cold = us(t0, t5);
+            if (us(begin, t5) >= o.warm * 1e3) rep = 0;
+            continue;
+        }
+        ++rep;
         qa.v.push_back(us(t0, t1)); sync.v.push_back(us(t1, t2) + us(t3, t4)); run.v.push_back(us(t2, t3));
         dq.v.push_back(us(t4, t5)); total.v.push_back(us(t0, t5));
         slow.v.push_back(*std::max_element(each, each + o.cores));
@@ -380,7 +401,7 @@ static void sweep_case(const Opt &o, const std::string &type, int M, int K, int 
     }
     // Error frente al producto F32 exacto con los pesos Q4_0 originales.
     double err = NAN;
-    if (i8 && native) {
+    if (i8) {
         double d = 0, s = 0;
         const size_t rb = size_t(K / 32) * kQ4Block;
         for (int t = 0; t < 400; ++t) {
@@ -447,6 +468,7 @@ int main(int argc, char **argv) try {
         const std::string k = argv[i];
         if (text.count(k)) *text[k] = argv[i + 1];
         else if (k == "--cores") o.cores = std::atoi(argv[i + 1]);
+        else if (k == "--warm") o.warm = std::atoi(argv[i + 1]);
         else if (k == "--reps") o.reps = std::atoi(argv[i + 1]);
         else if (k == "--share-a") o.share = std::atoi(argv[i + 1]);
         else if (k == "--max-c") o.maxc = std::atof(argv[i + 1]);

@@ -23,6 +23,10 @@ namespace edge::npu {
 constexpr int kA = 16, kB = 32, kC = 4;
 constexpr int kQ4Block = 18;               // uint16 escala FP16 + 32 nibbles
 
+// Posición de la fila m y columna k (múltiplo de la celda): k*col + m*row.
+//   nativo: col = M, row = celda.   normal: col = 1, row = K o N.
+struct Layout { size_t col, row; };
+
 inline float half_to_float(uint16_t h) {
 #if defined(__aarch64__)
     return vgetq_lane_f32(vcvt_f32_f16(vreinterpret_f16_u16(vdup_n_u16(h))), 0);
@@ -107,18 +111,18 @@ inline void scale_a(const float *x, size_t stride, int m0, int m1, int K, float 
 }
 
 // Filas [m0,m1) de una matriz M x K en F32 a A nativo con escalas ya calculadas.
-// m0 debe ser múltiplo de 4: 4 filas x 16 bytes llenan una línea de caché.
+// m0 debe ser múltiplo de 4: en el diseño nativo 4 filas x 16 bytes llenan una línea de caché.
 // Con fine > 0 escribe además el residuo x/s - q, escalado por 254, en la fila
 // m + fine. Dos pasadas INT8 equivalen a unos 16 bits de activación.
-inline void quant_a(const float *x, size_t stride, int m0, int m1, int M, int K,
+inline void quant_a(const float *x, size_t stride, int m0, int m1, Layout to, int K,
                     int8_t *dst, const float *scale, int fine = 0) {
     for (int m = m0; m < m1; m += 4) {
         const int rows = std::min(4, m1 - m);
         float inv[4];
         for (int r = 0; r < rows; ++r) inv[r] = 1.f / scale[m + r];
         for (int k = 0; k < K; k += kA) {
-            int8_t *out = dst + size_t(k) * M + m * kA;
-            int8_t *low = out + size_t(fine) * kA;
+            int8_t *out = dst + k * to.col + m * to.row;
+            int8_t *low = out + fine * to.row;
             for (int r = 0; r < rows; ++r) {
                 const float *s = x + (m + r) * stride + k;
 #if defined(__aarch64__)
@@ -134,18 +138,18 @@ inline void quant_a(const float *x, size_t stride, int m0, int m1, int M, int K,
                         vqmovn_s16(vcombine_s16(vqmovn_s32(q[0]), vqmovn_s32(q[1]))),
                         vqmovn_s16(vcombine_s16(vqmovn_s32(q[2]), vqmovn_s32(q[3])))));
                 };
-                put(out + r * kA);
+                put(out + r * to.row);
                 if (fine) {
                     for (int i = 0; i < 4; ++i)
                         q[i] = vcvtnq_s32_f32(vmulq_n_f32(vsubq_f32(f[i], vcvtq_f32_s32(q[i])), 254.f));
-                    put(low + r * kA);
+                    put(low + r * to.row);
                 }
 #else
                 for (int i = 0; i < kA; ++i) {
                     const float f = s[i] * inv[r];
                     const int q = std::clamp(int(std::lrintf(f)), -127, 127);
-                    out[r * kA + i] = int8_t(q);
-                    if (fine) low[r * kA + i] = int8_t(std::clamp(int(std::lrintf((f - q) * 254.f)), -127, 127));
+                    out[r * to.row + i] = int8_t(q);
+                    if (fine) low[r * to.row + i] = int8_t(std::clamp(int(std::lrintf((f - q) * 254.f)), -127, 127));
                 }
 #endif
             }
@@ -154,23 +158,22 @@ inline void quant_a(const float *x, size_t stride, int m0, int m1, int M, int K,
 }
 
 // C nativo a F32. add acumula para la división por K. sb contiene N escalas.
-inline void dequant_c(const int32_t *src, int m0, int m1, int M, int N,
+inline void dequant_c(const int32_t *src, int m0, int m1, Layout from, int N,
                       const float *sa, const float *sb, float *y, size_t stride, bool add, int fine = 0) {
     for (int m = m0; m < m1; m += 4) {
         const int rows = std::min(4, m1 - m);
         for (int n = 0; n < N; n += kC) {
-            const int32_t *in = src + size_t(n) * M + m * kC, *low = in + size_t(fine) * kC;
+            const int32_t *in = src + n * from.col + m * from.row, *low = in + fine * from.row;
             for (int r = 0; r < rows; ++r) {
                 float *out = y + (m + r) * stride + n;
 #if defined(__aarch64__)
-                auto c = vcvtq_f32_s32(vld1q_s32(in + r * kC));
-                if (fine) c = vfmaq_n_f32(c, vcvtq_f32_s32(vld1q_s32(low + r * kC)), 1.f / 254);
-                auto v = vmulq_f32(c,
-                                   vmulq_n_f32(vld1q_f32(sb + n), sa[m + r]));
+                auto c = vcvtq_f32_s32(vld1q_s32(in + r * from.row));
+                if (fine) c = vfmaq_n_f32(c, vcvtq_f32_s32(vld1q_s32(low + r * from.row)), 1.f / 254);
+                auto v = vmulq_f32(c, vmulq_n_f32(vld1q_f32(sb + n), sa[m + r]));
                 vst1q_f32(out, add ? vaddq_f32(v, vld1q_f32(out)) : v);
 #else
                 for (int i = 0; i < kC; ++i) {
-                    const float c = float(in[r * kC + i]) + (fine ? float(low[r * kC + i]) / 254 : 0.f);
+                    const float c = float(in[r * from.row + i]) + (fine ? float(low[r * from.row + i]) / 254 : 0.f);
                     const float v = c * (sb[n + i] * sa[m + r]);
                     out[i] = add ? out[i] + v : v;
                 }
@@ -178,6 +181,27 @@ inline void dequant_c(const int32_t *src, int m0, int m1, int M, int N,
             }
         }
     }
+}
+
+// tanh para los 262144 logits. ggml lo calcula con tanhf en un solo hilo.
+// 1 - 2/(exp(2|x|)+1) con reducción ln2 y polinomio de grado 6. Error < 3e-7.
+inline void tanh_f32(const float *x, float *y, size_t n) {
+    size_t i = 0;
+#if defined(__aarch64__)
+    const auto one = vdupq_n_f32(1), top = vdupq_n_f32(9.02f);
+    for (; i + 4 <= n; i += 4) {
+        const auto v = vld1q_f32(x + i);
+        const auto a = vmulq_n_f32(vminq_f32(vabsq_f32(v), top), 2.f);
+        const auto k = vrndnq_f32(vmulq_n_f32(a, 1.44269504f));
+        const auto r = vfmsq_n_f32(vfmsq_n_f32(a, k, 0.693145752f), k, 1.42860677e-6f);
+        auto p = vdupq_n_f32(1.f / 720);
+        for (float c : {1.f / 120, 1.f / 24, 1.f / 6, .5f, 1.f, 1.f}) p = vfmaq_f32(vdupq_n_f32(c), p, r);
+        const auto e = vreinterpretq_f32_s32(vaddq_s32(vreinterpretq_s32_f32(p), vshlq_n_s32(vcvtq_s32_f32(k), 23)));
+        const auto t = vdivq_f32(vsubq_f32(e, one), vaddq_f32(e, one));
+        vst1q_f32(y + i, vbslq_f32(vdupq_n_u32(0x80000000u), v, t));
+    }
+#endif
+    for (; i < n; ++i) y[i] = std::tanh(x[i]);
 }
 
 // 32 filas F32 a B nativo. Para pesos que no son Q4_0 (proyección PLE en BF16).
