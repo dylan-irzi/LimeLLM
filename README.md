@@ -38,6 +38,19 @@ Se necesita CMake 3.22 o posterior. Sin EDGECORE_TEST_GGUF se omite la prueba de
 
 Para compilar en Ubuntu x86-64 con destino ARM64, instalar además `g++-aarch64-linux-gnu qemu-user`, añadir `-DCMAKE_TOOLCHAIN_FILE=cmake/aarch64.cmake` en la primera configuración y elegir otro directorio de compilación. CTest usará QEMU con el sysroot ARM64. No usar tiempos de emulación como referencia de velocidad.
 
+## Ubuntu con bibliotecas antiguas
+
+Si el cargador indica que faltan versiones de GLIBC, GLIBCXX o CXXABI, copiar el binario estático ARM64 a la carpeta del paquete y ejecutar desde allí:
+
+```bash
+install -m 755 edgecore-arm64-static bin/edgecore-static
+./bin/edgecore-static --model models/gemma-4-E2B-it-Q4_0.gguf --prompt 'Hola'
+```
+
+Para los benchmarks usar `--exe ./bin/edgecore-static`. El ejecutable original queda intacto. El enlace estático está pensado para el backend CPU integrado. Los plugins cargados mediante dlopen pueden seguir requiriendo bibliotecas compatibles.
+
+Para reproducir el enlace en un directorio de compilación nuevo, añadir `-DBUILD_SHARED_LIBS=OFF -DCMAKE_EXE_LINKER_FLAGS="-static -pthread"` al comando CMake anterior. Comprobar con `readelf -d build/edgecore` que no haya sección dinámica.
+
 ## Control del motor
 
 | Opción | Comportamiento |
