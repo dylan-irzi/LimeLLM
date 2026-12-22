@@ -14,9 +14,11 @@
 //   EDGE_NPU_KSPLIT=K   K mínimo para repartir por K en lugar de N
 //   EDGE_NPU_AC=norm   A y C en diseño normal en lugar de nativo
 //   EDGE_ATTN=0         desactiva la atención Q8_0 por bloques
+//   EDGE_NPU_ATTN=N     atención en NPU desde N claves (0: nunca; defecto: lo decide Rust)
+//   EDGE_NPU_ATTN_MIB   límite de la copia INT8 de la KV (defecto 256)
 //   EDGE_BF16=0         desactiva los kernels CPU propios (BF16 y tanh)
 #include "accelerator.hpp"
-#include "attention.hpp"
+#include "npu_attention.hpp"
 #include "ggml-backend.h"
 #include "ggml-cpu-impl.h"
 #include "gguf.h"
@@ -46,6 +48,7 @@ extern "C" {
 uint64_t edge_npu_plan(PlanUnit *, size_t, uint32_t m, uint64_t budget, const PlanCosts *);
 bool edge_npu_split(uint32_t len, uint32_t align, uint32_t parts, uint32_t *out);
 int edge_npu_rows(int m, int min, int block);
+bool edge_npu_attention(int tokens, int64_t keys, int dim);
 bool __real_ggml_cpu_extra_compute_forward(ggml_compute_params *, ggml_tensor *);
 }
 
@@ -124,7 +127,7 @@ struct Phase { uint64_t quant = 0, run = 0, dequant = 0, sends = 0; };
 
 struct State {
     int fd = -1, block = 0;
-    bool check, native = true, enabled = true;
+    bool check, native = true, enabled = true, enabled_attention = true;
     std::unordered_map<std::string, std::unique_ptr<Weight>> weights;
     std::vector<std::unique_ptr<Unit>> units;
     std::map<std::tuple<int, int, bool>, std::unique_ptr<Shape>> shapes;
@@ -132,7 +135,10 @@ struct State {
     std::map<std::string, std::pair<double, double>> errors; // delta², norma²
     std::vector<float> reference;
     NpuStats stats{};
+    std::unique_ptr<NpuAttention> attention;
+    int64_t attention_from = -1;    // -1: decide Rust
     ~State() {
+        attention.reset();
         for (auto &u : units) for (int i = 0; i < kCores; ++i)
             if (u->b[i]) rknn_destroy_mem(u->owner[i], u->b[i]);
         shapes.clear();
@@ -384,21 +390,103 @@ bool compute_attention(ggml_compute_params *p, ggml_tensor *op) {
         q->ne[3] != 1 || k->ne[2] != 1 || k->ne[3] != 1 || v->ne[2] != 1 || v->ne[3] != 1 || k->ne[0] % 32 || v->ne[0] % 32 ||
         k->ne[0] != q->ne[0] || k->ne[1] != v->ne[1] || q->nb[0] != 4 || 
         (mask && (mask->type != GGML_TYPE_F16 || mask->ne[0] < k->ne[1] || mask->ne[2] != 1 || mask->ne[3] != 1))) return false;
-    const int all = heads * tokens, r0 = int64_t(all) * p->ith / p->nth, r1 = int64_t(all) * (p->ith + 1) / p->nth;
+    const int all = heads * tokens;
+    const AttnJob base{nullptr, nullptr, nullptr, all, int(k->ne[0]), int(v->ne[0]), k->ne[1],
+                       static_cast<const uint8_t *>(k->data), static_cast<const uint8_t *>(v->data), k->nb[1], v->nb[1], scale};
+    auto rows = [&](int from, int to, std::vector<const float *> &qs, std::vector<const uint16_t *> &ms, std::vector<float *> &ys) {
+        qs.clear(); ms.clear(); ys.clear();
+        for (int r = from; r < to; ++r) {
+            const int h = r / tokens, t = r % tokens;
+            qs.push_back(reinterpret_cast<const float *>(static_cast<const char *>(q->data) + t * q->nb[1] + h * q->nb[2]));
+            if (mask) ms.push_back(reinterpret_cast<const uint16_t *>(static_cast<const char *>(mask->data) + t * mask->nb[1]));
+            ys.push_back(reinterpret_cast<float *>(static_cast<char *>(op->data) + (h + size_t(t) * op->ne[1]) * op->nb[1]));
+        }
+    };
+    auto point = [&](AttnJob j, std::vector<const float *> &qs, std::vector<const uint16_t *> &ms, std::vector<float *> &ys) {
+        j.q = qs.data(); j.mask = mask ? ms.data() : nullptr; j.out = ys.data(); j.nq = qs.size();
+        return j;
+    };
+    static std::vector<const float *> sq;       // compartidos: los escribe el hilo 0 entre barreras
+    static std::vector<const uint16_t *> sm;
+    static std::vector<float *> sy;
+
+    // Contexto largo en prefill: NPU.
+    const auto *s = state;
+    if (s && s->enabled && s->enabled_attention && s->attention && tokens >= kMinRows && p->nth <= 4 &&
+        (s->attention_from < 0 ? edge_npu_attention(tokens, base.nkv, base.dk) : s->attention_from && base.nkv >= s->attention_from)) {
+        static bool go;
+        auto &a = *s->attention;
+        ggml_barrier(p->threadpool);
+        if (p->ith == 0) {
+            rows(0, all, sq, sm, sy);
+            try { go = a.prepare(point(base, sq, sm, sy)); }
+            catch (const std::exception &e) { std::fprintf(stderr, "RKNN %s\n", e.what()); go = false; ++state->stats.failed; state->enabled_attention = false; }
+        }
+        ggml_barrier(p->threadpool);
+        if (go) {
+            a.refresh_part(p->ith, p->nth);
+            ggml_barrier(p->threadpool);
+            if (p->ith == 0) a.launch();
+            ggml_barrier(p->threadpool);
+            a.run(p->ith);
+            const bool ok = a.finish(p->ith, p->nth);
+            ggml_barrier(p->threadpool);
+            if (ok) { if (p->ith == 0) ++state->stats.used; return true; }
+            if (p->ith == 0) {
+                ++state->stats.failed;
+                state->enabled_attention = false;
+                std::fprintf(stderr, "RKNN: fallo en la atención, sigue en CPU\n");
+            }
+            ggml_barrier(p->threadpool);
+        }
+    }
+
+    // Pocas consultas y muchas claves (generación): repartir claves. Repartir
+    // consultas obligaría a cada hilo a descuantizar toda la V.
+    if (all <= 64 && base.nkv >= 512 && p->nth > 1) {
+        struct Part { std::vector<float> top, sum, acc; };
+        static std::vector<Part> parts;
+        ggml_barrier(p->threadpool);
+        if (p->ith == 0) { rows(0, all, sq, sm, sy); parts.resize(p->nth); }
+        ggml_barrier(p->threadpool);
+        Part &mine = parts[p->ith];
+        mine.top.assign(all, 0); mine.sum.assign(all, 0); mine.acc.resize(size_t(all) * base.dv);
+        thread_local std::vector<float *> ys;
+        ys.clear();
+        for (int r = 0; r < all; ++r) ys.push_back(&mine.acc[size_t(r) * base.dv]);
+        auto j = point(base, sq, sm, ys);
+        const int64_t cells = (base.nkv + 63) / 64;
+        j.from = cells * p->ith / p->nth * 64;
+        j.to = std::min(base.nkv, cells * (p->ith + 1) / p->nth * 64);
+        j.top = mine.top.data(); j.sum = mine.sum.data();
+        attention_q8(j);
+        ggml_barrier(p->threadpool);
+        for (int r = all * p->ith / p->nth; r < all * (p->ith + 1) / p->nth; ++r) {
+            float top = -std::numeric_limits<float>::infinity(), sum = 0;
+            std::fill(sy[r], sy[r] + base.dv, 0.f);
+            for (auto &t : parts) attention_join(top, sum, sy[r], t.top[r], t.sum[r], &t.acc[size_t(r) * base.dv], base.dv);
+            for (int c = 0; c < base.dv; ++c) sy[r][c] *= sum > 0 ? 1 / sum : 0;
+        }
+        return true;
+    }
+
+    const int r0 = int64_t(all) * p->ith / p->nth, r1 = int64_t(all) * (p->ith + 1) / p->nth;
     if (r0 == r1) return true;
     thread_local std::vector<const float *> qs;
     thread_local std::vector<const uint16_t *> ms;
     thread_local std::vector<float *> ys;
-    qs.clear(); ms.clear(); ys.clear();
-    for (int r = r0; r < r1; ++r) {
-        const int h = r / tokens, t = r % tokens;
-        qs.push_back(reinterpret_cast<const float *>(static_cast<const char *>(q->data) + t * q->nb[1] + h * q->nb[2]));
-        if (mask) ms.push_back(reinterpret_cast<const uint16_t *>(static_cast<const char *>(mask->data) + t * mask->nb[1]));
-        ys.push_back(reinterpret_cast<float *>(static_cast<char *>(op->data) + (h + size_t(t) * op->ne[1]) * op->nb[1]));
-    }
-    attention_q8({qs.data(), mask ? ms.data() : nullptr, ys.data(), r1 - r0, int(k->ne[0]), int(v->ne[0]), k->ne[1],
-                  static_cast<const uint8_t *>(k->data), static_cast<const uint8_t *>(v->data), k->nb[1], v->nb[1], scale});
+    rows(r0, r1, qs, ms, ys);
+    attention_q8(point(base, qs, ms, ys));
     return true;
+}
+
+// La copia INT8 de la KV debe saber qué filas cambian.
+void track_kv(const ggml_tensor *op) {
+    const auto *rows = op->src[1];
+    if (!state || !state->attention || op->op != GGML_OP_SET_ROWS || !rows) return;
+    if (rows->type == GGML_TYPE_I64) state->attention->written(op->data, static_cast<const int64_t *>(rows->data), ggml_nelements(rows));
+    else if (rows->type == GGML_TYPE_I32) state->attention->written(op->data, static_cast<const int32_t *>(rows->data), ggml_nelements(rows));
+    else state->attention->forget();
 }
 
 // Variables compartidas entre trabajadores. Las escribe el 0 entre barreras.
@@ -565,6 +653,8 @@ void warn_clock() {
 }
 // Para medir calidad en un mismo proceso con y sin NPU.
 void edge_npu_enable(bool on) { if (state) state->enabled = on; }
+// Llamar si la KV cambia sin pasar por el grafo.
+void edge_npu_kv_changed() { if (state && state->attention) state->attention->forget(); }
 
 Accelerator::Accelerator(const std::string &file, int block, uint64_t budget, bool automatic) {
     profiling = flag("EDGE_NPU_PROFILE", false);
@@ -611,6 +701,9 @@ Accelerator::Accelerator(const std::string &file, int block, uint64_t budget, bo
             u.shape = shape.get();
             load(u);
         }
+        const char *from = std::getenv("EDGE_NPU_ATTN"), *mib = std::getenv("EDGE_NPU_ATTN_MIB");
+        if (from) state->attention_from = std::atoll(from);
+        if (fast_attn && state->attention_from) state->attention = std::make_unique<NpuAttention>(uint64_t(mib ? std::atoi(mib) : 256) << 20);
     } catch (const std::exception &e) {
         // Las unidades cargadas antes del fallo siguen siendo válidas.
         std::fprintf(stderr, "RKNN: %s. El resto se ejecuta en CPU.\n", e.what());
@@ -633,6 +726,11 @@ Accelerator::~Accelerator() {
                          (unsigned long long)p.second.run, (unsigned long long)p.second.dequant);
             sep = ",";
         }
+        if (state->attention) for (auto &t : state->attention->times)
+            std::fprintf(stderr, ",\"attention_%d\":{\"ops\":%llu,\"tiles\":%llu,\"total_us\":%llu,\"refresh_us\":%llu,\"score_lane_us\":%llu,\"softmax_lane_us\":%llu,\"value_lane_us\":%llu,\"join_lane_us\":%llu}",
+                         t.first, (unsigned long long)t.second.ops, (unsigned long long)t.second.tiles, (unsigned long long)t.second.total,
+                         (unsigned long long)t.second.refresh, (unsigned long long)t.second.score, (unsigned long long)t.second.softmax,
+                         (unsigned long long)t.second.value, (unsigned long long)t.second.join);
         std::fprintf(stderr, "}\n");
         for (auto &e : state->errors)
             std::fprintf(stderr, "EDGEERROR %s %.5f\n", e.first.c_str(), std::sqrt(e.second.first / std::max(e.second.second, 1e-30)));
@@ -640,10 +738,16 @@ Accelerator::~Accelerator() {
     delete state;
     state = nullptr;
 }
-NpuStats Accelerator::stats() const { return state ? state->stats : NpuStats{}; }
+NpuStats Accelerator::stats() const {
+    if (!state) return {};
+    auto s = state->stats;
+    if (state->attention) s.bytes += state->attention->memory();
+    return s;
+}
 
 extern "C" bool __wrap_ggml_cpu_extra_compute_forward(ggml_compute_params *p, ggml_tensor *op) {
     if (profiling && p->ith == 0) profile.mark(op);
+    if (p->ith == 0) track_kv(op);
     if (auto *w = find(op)) return compute(p, op, *w);
     return compute_bf16(p, op) || compute_tanh(p, op) || compute_attention(p, op) || __real_ggml_cpu_extra_compute_forward(p, op);
 }

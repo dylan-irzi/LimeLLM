@@ -131,6 +131,14 @@ pub extern "C" fn edge_npu_rows(m: i32, min: i32, block: i32) -> i32 {
         .unwrap_or(block)
 }
 
+/// Atención del prefill: NPU o CPU según el tamaño. Coste por par consulta-clave
+/// medido en la placa. La NPU trabaja en teselas de 768 claves.
+#[no_mangle]
+pub extern "C" fn edge_npu_attention(tokens: i32, keys: i64, dim: i32) -> bool {
+    tokens >= 32 && keys >= ATTENTION_KEYS && dim > 0 && dim % 32 == 0 && dim <= 1024
+}
+const ATTENTION_KEYS: i64 = 512;
+
 #[cfg(test)]
 mod tests {
     use super::*;

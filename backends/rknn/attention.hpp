@@ -22,6 +22,9 @@ struct AttnJob {
     const uint8_t *k, *v;
     size_t k_stride, v_stride;
     float scale;
+    // Tramo de claves. Con top y sum, out queda sin normalizar para unir tramos.
+    int64_t from = 0, to = -1;
+    float *top = nullptr, *sum = nullptr;
 };
 
 #if defined(__aarch64__)
@@ -43,6 +46,7 @@ inline void attention_q8(const AttnJob &j) {
     constexpr int T = 64, Q = 64, G = 4, P = 16;
     constexpr float inf = std::numeric_limits<float>::infinity();
     const int kb = j.dk / 32, vb = j.dv / 32;
+    const int64_t end = j.to < 0 ? j.nkv : j.to;
     thread_local std::vector<int8_t> qi;
     thread_local std::vector<float> dq, v, acc, kd;
     kd.resize(size_t(T) * kb);
@@ -66,8 +70,8 @@ inline void attention_q8(const AttnJob &j) {
             dq[at * G + i % G] = d;
             for (int e = 0; e < 32; ++e) qi[(at * G + i % G) * 32 + e] = int8_t(std::nearbyint(x[e] * id));
         }
-        for (int64_t t = 0; t < j.nkv; t += T) {
-            const int nk = int(std::min<int64_t>(T, j.nkv - t));
+        for (int64_t t = j.from; t < end; t += T) {
+            const int nk = int(std::min<int64_t>(T, end - t));
             bool ready = false;
             for (int g = 0; g < groups; ++g) {
                 bool any = false;
@@ -195,9 +199,171 @@ inline void attention_q8(const AttnJob &j) {
             }
         }
         for (int i = 0; i < nq; ++i) {
-            const float n = sum[i] ? 1 / sum[i] : 0;
+            const float n = j.top ? 1 : sum[i] ? 1 / sum[i] : 0;
+            if (j.top) { j.top[q0 + i] = top[i]; j.sum[q0 + i] = sum[i]; }
             const float *a = &acc[size_t(i / G) * G * j.dv];
             for (int c = 0; c < j.dv; ++c) j.out[q0 + i][c] = a[c / P * G * P + (i % G) * P + c % P] * n;
+        }
+    }
+}
+
+// Une a (top, sum, acc) el resultado parcial de otro tramo de claves.
+inline void attention_join(float &top, float &sum, float *acc, float t, float s, const float *y, int dv) {
+    if (!(s > 0)) return;
+    float old = 1, now = 1;
+    if (t > top) { old = std::exp(top - t); top = t; } else now = std::exp(t - top);
+    sum = sum * old + s * now;
+    for (int c = 0; c < dv; ++c) acc[c] = acc[c] * old + y[c] * now;
+}
+
+// Fila Q8_0 a INT8 con una sola escala. Devuelve la escala.
+inline float requant_q8(const Q8Block *b, int blocks, int8_t *out) {
+    float top = 0;
+    for (int i = 0; i < blocks; ++i) {
+        int peak = 0;
+        for (int e = 0; e < 32; ++e) peak = std::max(peak, std::abs(int(b[i].q[e])));
+        top = std::max(top, std::fabs(half_to_float(b[i].d)) * peak);
+    }
+    if (!(top > 0)) { std::memset(out, 0, size_t(blocks) * 32); return 1; }
+    const float scale = top / 127;
+    for (int i = 0; i < blocks; ++i) {
+        const float f = half_to_float(b[i].d) / scale;
+        for (int e = 0; e < 32; ++e) out[i * 32 + e] = int8_t(std::nearbyint(b[i].q[e] * f));
+    }
+    return scale;
+}
+
+#if defined(__aarch64__)
+// Redondeo de |x| < 512 al entero más próximo con una suma. En el A76 las conversiones
+// FP16 (FRINT, FCVT, SCVTF) admiten una por cada 4 ciclos y dominaban el softmax.
+struct Rounded { float16x8_t f; int16x8_t i; };
+inline Rounded round16(float16x8_t x) {
+    const auto magic = vdupq_n_f16(1536), t = vaddq_f16(x, magic);
+    return {vsubq_f16(t, magic), vsubq_s16(vreinterpretq_s16_f16(t), vreinterpretq_s16_f16(magic))};
+}
+// exp(x) para x <= 0 en FP16. Por debajo de -17 da 0 en la práctica.
+inline float16x8_t exp16_neg(float16x8_t x) {
+    x = vmaxq_f16(x, vdupq_n_f16(-20));
+    const auto [k, n] = round16(vmulq_n_f16(x, float16_t(1.44269504)));
+    // La reducción en base e evita el redondeo de y: ln2 = 0,693359375 - 2,12e-4.
+    const auto r = vfmaq_n_f16(vfmsq_n_f16(x, k, float16_t(.693359375)), k, float16_t(2.12194e-4));
+    auto p = vfmaq_n_f16(vdupq_n_f16(float16_t(1. / 6)), r, float16_t(1. / 24));
+    p = vfmaq_f16(vdupq_n_f16(.5), p, r);
+    p = vfmaq_f16(vdupq_n_f16(1), p, r);
+    p = vfmaq_f16(vdupq_n_f16(1), p, r);
+    // 2^k en dos factores: k llega a -29 y el exponente FP16 normal solo a -14.
+    const auto half = vshrq_n_s16(n, 1), one = vdupq_n_s16(15);
+    return vmulq_f16(vmulq_f16(p, vreinterpretq_f16_s16(vshlq_n_s16(vaddq_s16(half, one), 10))),
+                     vreinterpretq_f16_s16(vshlq_n_s16(vaddq_s16(vsubq_s16(n, half), one), 10)));
+}
+#endif
+
+// Softmax de una tesela para la NPU. C nativo [T/4][M][4] INT32 con puntuaciones,
+// A nativo [T/16][2M][16] INT8 con pesos (T múltiplo de 32): valor en la fila r y residuo/254 en M + r.
+// Cada peso incluye la escala de su valor: a[k] = exp(s[k]-top) * gain[k] * 127.
+struct SoftmaxTile {
+    const int32_t *c;
+    int8_t *a;
+    int M, T, rows, keys;           // keys: claves existentes en la tesela
+    const float *sq, *sk, *gain;    // sq ya incluye la escala de atención. gain <= 1
+    const uint16_t *const *mask;    // por fila, FP16 desde la primera clave, o nullptr
+    float *top, *sum;
+};
+inline void softmax_tile(const SoftmaxTile &j) {
+    constexpr float inf = std::numeric_limits<float>::infinity();
+    // En el diseño nativo las celdas de una fila distan una potencia de dos y caen en los
+    // mismos conjuntos de caché. Por bloques de B filas la lectura y escritura son continuas.
+    constexpr int B = 64;
+    const size_t row = j.T + 16;
+    thread_local std::vector<float> buffer;
+    thread_local std::vector<int8_t> bytes;
+    buffer.resize(row * B);
+    bytes.resize(row * B * 2);
+    const int used = (j.keys + 3) / 4 * 4;
+#if defined(__aarch64__)
+    thread_local std::vector<float16_t> scaled;     // gain x 127
+    scaled.resize(j.T);
+    for (int k = 0; k < j.T; k += 4) vst1_f16(&scaled[k], vcvt_f16_f32(vmulq_n_f32(vld1q_f32(j.gain + k), 127.f)));
+    const float16_t *gain = scaled.data();
+#endif
+    for (int r0 = 0; r0 < j.rows; r0 += B) {
+        const int rows = std::min(B, j.rows - r0);
+        for (int n = 0; n < used; n += 4) {
+            const int32_t *c = j.c + size_t(n) * j.M + size_t(r0) * 4;
+            float *s = &buffer[n];
+#if defined(__aarch64__)
+            const auto k = vld1q_f32(j.sk + n);
+            for (int r = 0; r < rows; ++r)
+                vst1q_f32(s + r * row, vmulq_n_f32(vmulq_f32(vcvtq_f32_s32(vld1q_s32(c + r * 4)), k), j.sq[r0 + r]));
+#else
+            for (int r = 0; r < rows; ++r) for (int i = 0; i < 4; ++i) s[r * row + i] = float(c[r * 4 + i]) * j.sk[n + i] * j.sq[r0 + r];
+#endif
+        }
+        for (int r = 0; r < rows; ++r) {
+            float *x = &buffer[r * row];
+            std::fill(x + j.keys, x + j.T, -inf);
+            if (j.mask) if (const uint16_t *m = j.mask[r0 + r])
+                for (int k = 0; k < j.keys; ++k) if (m[k]) x[k] += m[k] == 0xFC00 ? -inf : half_to_float(m[k]);
+            int8_t *hi = &bytes[r * row], *lo = hi + row * B;
+#if defined(__aarch64__)
+            auto best = vdupq_n_f32(-inf);
+            for (int k = 0; k < j.T; k += 4) best = vmaxq_f32(best, vld1q_f32(x + k));
+            const float top = vmaxvq_f32(best);
+            const auto base = vdupq_n_f32(top == -inf ? 0 : top);
+            auto total = vdupq_n_f32(0);
+            // FP16: 8 pesos por instrucción. Error relativo ~1e-3, por debajo del de K en INT8.
+            for (int k = 0; k < j.T; k += 32) {
+                auto part = vdupq_n_f16(0);
+                int16x8_t q[4], f[4];
+                for (int i = 0; i < 4; ++i) {
+                    const float *at = x + k + i * 8;
+                    const auto e = exp16_neg(vcvt_high_f16_f32(vcvt_f16_f32(vsubq_f32(vld1q_f32(at), base)), vsubq_f32(vld1q_f32(at + 4), base)));
+                    part = vaddq_f16(part, e);
+                    const auto v = vmulq_f16(e, vld1q_f16(gain + k + i * 8));
+                    const auto whole = round16(v);
+                    q[i] = whole.i;
+                    f[i] = round16(vmulq_n_f16(vsubq_f16(v, whole.f), 254)).i;
+                }
+                total = vaddq_f32(total, vaddq_f32(vcvt_f32_f16(vget_low_f16(part)), vcvt_high_f32_f16(part)));
+                for (int i = 0; i < 2; ++i) {
+                    vst1q_s8(hi + k + i * 16, vcombine_s8(vmovn_s16(q[i * 2]), vmovn_s16(q[i * 2 + 1])));
+                    vst1q_s8(lo + k + i * 16, vcombine_s8(vqmovn_s16(f[i * 2]), vqmovn_s16(f[i * 2 + 1])));
+                }
+            }
+            j.sum[r0 + r] = vaddvq_f32(total);
+#else
+            float top = -inf, total = 0;
+            for (int k = 0; k < j.T; ++k) top = std::max(top, x[k]);
+            for (int k = 0; k < j.T; ++k) {
+                const float e = x[k] == -inf ? 0 : std::exp(x[k] - top), v = e * j.gain[k] * 127;
+                const int q = int(std::nearbyint(v));
+                total += e;
+                hi[k] = int8_t(q);
+                lo[k] = int8_t(std::clamp(int(std::nearbyint((v - q) * 254)), -127, 127));
+            }
+            j.sum[r0 + r] = total;
+#endif
+            j.top[r0 + r] = top;
+        }
+        for (int k = 0; k < j.T; k += 16) for (int fine = 0; fine < 2; ++fine) {
+            int8_t *to = j.a + size_t(k) * 2 * j.M + size_t(r0 + (fine ? j.M : 0)) * 16;
+            const int8_t *from = &bytes[(fine ? row * B : 0) + k];
+            for (int r = 0; r < rows; ++r) std::memcpy(to + r * 16, from + r * row, 16);
+        }
+    }
+}
+
+// Filas [r0, r0+rows) de Y nativo [d/4][2M][4], en dos pasadas, a F32 contiguo.
+inline void dequant_y(const int32_t *c, int M, int r0, int rows, int d, float unit, float *y) {
+    for (int n = 0; n < d; n += 4) {
+        const int32_t *hi = c + size_t(n) * 2 * M + r0 * 4, *lo = hi + M * 4;
+        for (int r = 0; r < rows; ++r) {
+            float *o = y + size_t(r) * d + n;
+#if defined(__aarch64__)
+            vst1q_f32(o, vmulq_n_f32(vfmaq_n_f32(vcvtq_f32_s32(vld1q_s32(hi + r * 4)), vcvtq_f32_s32(vld1q_s32(lo + r * 4)), 1.f / 254), unit));
+#else
+            for (int i = 0; i < 4; ++i) o[i] = (hi[r * 4 + i] + lo[r * 4 + i] / 254.f) * unit;
+#endif
         }
     }
 }

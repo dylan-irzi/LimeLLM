@@ -121,5 +121,63 @@ int main() {
         }
         check(std::sqrt(d / n) < 1e-4, "atención");
     }
+#if defined(__aarch64__)
+    for (float v = -16; v <= 0; v += .0031f) {
+        const double y = vgetq_lane_f16(exp16_neg(vdupq_n_f16(v)), 0), z = std::exp(double(vgetq_lane_f16(vdupq_n_f16(v), 0)));
+        check(std::fabs(y - z) < 3e-3 * z + 1.2e-7, "exp16");
+    }
+    check(vgetq_lane_f16(exp16_neg(vdupq_n_f16(-INFINITY)), 0) < 1e-7f, "exp16 -inf");
+#endif
+    // Tramos de claves unidos y tesela NPU simulada con enteros exactos: mismo resultado que attention_q8.
+    {
+        const int d = 64, nb = 2, M = 8, T = 96, keys = 90, nq = 7;
+        std::normal_distribution<float> g(0, 1);
+        std::vector<float> q(nq * d), ref(nq * d), acc(nq * d), out(nq * d), top(nq), sum(nq);
+        std::vector<Q8Block> K(keys * nb), V(keys * nb);
+        std::vector<uint16_t> mask(nq * keys);
+        for (auto &e : q) e = g(rng);
+        for (auto *t : {&K, &V}) for (auto &b : *t) { b.d = 0x2400 + rng() % 512; for (auto &e : b.q) e = int(rng() % 255) - 127; }
+        std::vector<const float *> qp(nq);
+        std::vector<const uint16_t *> mp(nq);
+        std::vector<float *> rp(nq), ap(nq);
+        for (int i = 0; i < nq; ++i) {
+            for (int k = 0; k < keys; ++k) mask[i * keys + k] = k > 80 + i ? 0xFC00 : 0;
+            qp[i] = &q[i * d]; mp[i] = &mask[i * keys]; rp[i] = &ref[i * d]; ap[i] = &acc[i * d];
+        }
+        AttnJob j{qp.data(), mp.data(), rp.data(), nq, d, d, keys, reinterpret_cast<uint8_t *>(K.data()), reinterpret_cast<uint8_t *>(V.data()), size_t(nb) * 34, size_t(nb) * 34, .5f};
+        attention_q8(j);
+        auto error = [&] { double a = 0, b = 0; for (int i = 0; i < nq * d; ++i) { a += std::pow(out[i] - ref[i], 2); b += double(ref[i]) * ref[i]; } return std::sqrt(a / b); };
+        std::vector<float> t(nq, -std::numeric_limits<float>::infinity()), s(nq);
+        for (int part = 0; part < 2; ++part) {
+            auto h = j; h.out = ap.data(); h.top = top.data(); h.sum = sum.data(); h.from = part * 64; h.to = part ? keys : 64;
+            attention_q8(h);
+            for (int i = 0; i < nq; ++i) attention_join(t[i], s[i], &out[i * d], top[i], sum[i], &acc[i * d], d);
+        }
+        for (int i = 0; i < nq * d; ++i) out[i] /= s[i / d];
+        check(error() < 1e-5, "unión de tramos");
+        std::vector<int8_t> k8(T * d), v8(T * d), q8(nq * d), A(2 * M * T);
+        std::vector<int32_t> C(M * T);
+        std::vector<float> sk(T, 1), sv(T, 1), gain(T), sq(M);
+        float peakv = 0;
+        for (int k = 0; k < keys; ++k) { sk[k] = requant_q8(&K[k * nb], nb, &k8[k * d]); sv[k] = requant_q8(&V[k * nb], nb, &v8[k * d]); peakv = std::max(peakv, sv[k]); }
+        for (int k = 0; k < T; ++k) gain[k] = k < keys ? sv[k] / peakv : 0;
+        for (int i = 0; i < nq; ++i) {
+            sq[i] = peak(&q[i * d], d) / 127;
+            for (int e = 0; e < d; ++e) q8[i * d + e] = std::nearbyint(q[i * d + e] / sq[i]);
+            for (int k = 0; k < T; ++k) { int32_t c = 0; for (int e = 0; e < d; ++e) c += q8[i * d + e] * k8[k * d + e]; C[k / 4 * M * 4 + i * 4 + k % 4] = c; }
+            sq[i] *= .5f;
+        }
+        softmax_tile({C.data(), A.data(), M, T, nq, keys, sq.data(), sk.data(), gain.data(), mp.data(), top.data(), sum.data()});
+        for (int i = 0; i < nq; ++i) for (int e = 0; e < d; ++e) {
+            double y = 0;
+            for (int k = 0; k < T; ++k) {
+                const int at = k / 16 * 2 * M * 16 + k % 16;
+                y += (A[at + i * 16] + A[at + (M + i) * 16] / 254.) * v8[k * d + e];
+            }
+            out[i * d + e] = y * peakv / 127 / sum[i];
+        }
+        std::printf("tesela NPU: error relativo %.5f\n", error());
+        check(error() < .02, "tesela NPU");
+    }
     std::puts("kernels OK");
 }
