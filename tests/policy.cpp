@@ -15,5 +15,5 @@ int main() {
     try { check_memory(budget - 1, 2048 * MiB, o); return 2; } catch (const std::runtime_error &) {}
     o.backend="hybrid";
     try { check_memory(budget, 2048 * MiB, o); return 3; } catch (const std::runtime_error &) {}
-    check_memory(budget + 128 * MiB, 2048 * MiB, o);
+    check_memory(budget + o.npu_mib * MiB, 2048 * MiB, o);
 }
