@@ -1,0 +1,208 @@
+#include "policy.hpp"
+#include "llama.h"
+#include "llama-ext.h"
+#include <chrono>
+#include <filesystem>
+#include <iostream>
+#include <cstdio>
+#include <memory>
+#include <vector>
+
+namespace edge {
+namespace {
+using Clock = std::chrono::steady_clock;
+using Tokens = std::vector<llama_token>;
+double ms(Clock::time_point start, Clock::time_point end) {
+    return std::chrono::duration<double, std::milli>(end-start).count();
+}
+
+struct Backend {
+    Backend() {
+        llama_log_set([](ggml_log_level level, const char *text, void *) {
+            if (level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR)
+                std::fputs(text, stderr);
+        }, nullptr);
+        llama_backend_init();
+    }
+    ~Backend() { llama_backend_free(); }
+};
+
+void validate(const llama_model *m, int ctx) {
+    auto meta = [m](const char *key) {
+        char buf[80]{};
+        llama_model_meta_val_str(m, key, buf, sizeof buf);
+        return std::string(buf);
+    };
+    if (meta("general.architecture") != "gemma4" || llama_model_n_layer(m) != 35 ||
+        llama_model_n_layer_swa(m) != 28 || llama_model_n_swa(m) != 512 ||
+        llama_model_n_head_kv(m) != 1 || llama_model_n_head(m) != 8 ||
+        meta("gemma4.attention.shared_kv_layers") != "20" ||
+        meta("gemma4.attention.key_length_swa") != "256" ||
+        meta("gemma4.attention.key_length") != "512" ||
+        meta("gemma4.embedding_length_per_layer_input") != "256")
+        throw std::runtime_error("Se requiere un GGUF de texto compatible con Gemma 4 E2B");
+    if (ctx > llama_model_n_ctx_train(m))
+        throw std::runtime_error("Contexto superior al nativo del GGUF");
+}
+
+Tokens encode(const llama_vocab *v, const std::string &s, bool special = false) {
+    if (s.size() > size_t(INT32_MAX)) throw std::runtime_error("Entrada demasiado grande");
+    int n = llama_tokenize(v, s.data(), s.size(), nullptr, 0, false, special);
+    if (n >= 0 || n == INT32_MIN) throw std::runtime_error("No se pudo tokenizar");
+    Tokens out(-n);
+    if (llama_tokenize(v, s.data(), s.size(), out.data(), -n, false, special) != -n)
+        throw std::runtime_error("Tokenización incompleta");
+    return out;
+}
+
+void append(Tokens &a, const Tokens &b) { a.insert(a.end(), b.begin(), b.end()); }
+
+// Una sola petición de texto. Separar delimitadores y contenido impide interpretar
+// marcadores escritos por el usuario como instrucciones de control del chat.
+Tokens prepare(const llama_vocab *v, const Options &o, int &needle_pos) {
+    const auto bos = llama_vocab_bos(v);
+    if (bos == LLAMA_TOKEN_NULL || encode(v, "<|turn>", true).size() != 1 ||
+        encode(v, "<turn|>", true).size() != 1)
+        throw std::runtime_error("Faltan marcadores de Gemma 4");
+    Tokens out{bos};
+    append(out, encode(v, "<|turn>user\n", true));
+    auto tail = encode(v, "<turn|>\n<|turn>model\n", true);
+    if (o.depth < 0) {
+        append(out, encode(v, o.prompt));
+    } else {
+        append(out, encode(v, "Lee el registro y localiza la clave de Faro.\n"));
+        const auto record = encode(v, "\nLa clave de Faro es " + o.needle + ".\n");
+        const auto query = encode(v, "\n¿Cuál es la clave de Faro? Responde solo con sus seis dígitos.");
+        const int room = o.ctx - o.limit - int(out.size()+tail.size()+record.size()+query.size());
+        if (room < 0) throw std::runtime_error("Espacio insuficiente para la prueba");
+        Tokens filler;
+        for (int i = 0; int(filler.size()) < room; ++i) {
+            append(filler, encode(v, "Registro " + std::to_string(i) +
+                ". La clave de Puerto es " + std::to_string(100000 + i) + ".\n"));
+        }
+        const int split = room * o.depth / 100;
+        out.insert(out.end(), filler.begin(), filler.begin()+split);
+        needle_pos = int(out.size());
+        append(out, record);
+        out.insert(out.end(), filler.begin()+split, filler.begin()+room);
+        append(out, query);
+    }
+    append(out, tail);
+    check_length(out.size(), o.limit, o.ctx);
+    return out;
+}
+
+// No hay cambio de ventana global ni reconstrucción de posiciones.
+void evaluate(llama_context *ctx, llama_batch_ext *batch,
+              const llama_token *ids, int pos, int count, bool logits) {
+    llama_batch_ext_clear(batch);
+    for (int i = 0; i < count; ++i) {
+        const int ix = llama_batch_ext_add_token(batch, 0, ids[i]);
+        const llama_pos absolute = pos+i;
+        if (ix < 0 || !llama_batch_ext_set_pos(batch, ix, &absolute))
+            throw std::runtime_error("No se pudo incluir el token en el lote");
+    }
+    if (logits && !llama_batch_ext_set_output_logits(batch, count-1, true))
+        throw std::runtime_error("No se pudieron solicitar logits");
+    const int rc = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch);
+    if (rc) throw std::runtime_error("llama_process falló en posición " +
+                                    std::to_string(pos) + " con código " + std::to_string(rc));
+}
+
+std::string piece(const llama_vocab *v, llama_token id) {
+    std::string s(128, '\0');
+    int n = llama_token_to_piece(v, id, s.data(), s.size(), 0, false);
+    if (n < 0) {
+        s.resize(-n);
+        n = llama_token_to_piece(v, id, s.data(), s.size(), 0, false);
+    }
+    if (n < 0) throw std::runtime_error("No se pudo decodificar el token");
+    s.resize(n);
+    return s;
+}
+} // namespace
+
+void generate(const Options &o) {
+    const auto start = Clock::now();
+    Backend runtime;
+    const auto available = llama_get_memory_available();
+    check_memory(available, std::filesystem::file_size(o.model), o);
+
+    auto mp = llama_model_default_params();
+    mp.n_gpu_layers = 0;
+    mp.load_mode = LLAMA_LOAD_MODE_MMAP;
+    mp.lazy_mode = LLAMA_LAZY_MODE_ON;
+    std::unique_ptr<llama_model, decltype(&llama_model_free)> model(
+        llama_model_load_from_file(o.model.c_str(), mp), llama_model_free);
+    if (!model) throw std::runtime_error("No se pudo cargar el GGUF");
+    validate(model.get(), o.ctx);
+    const auto *vocab = llama_model_get_vocab(model.get());
+    int needle_pos = -1;
+    auto ids = prepare(vocab, o, needle_pos);
+
+    auto cp = llama_context_default_params();
+    cp.n_ctx = o.ctx;
+    cp.n_batch = cp.n_ubatch = o.block;
+    cp.n_seq_max = cp.n_outputs_max = 1;
+    cp.n_threads = cp.n_threads_batch = o.threads;
+    cp.swa_full = cp.offload_kqv = cp.op_offload = false;
+    cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+    cp.type_k = cp.type_v = o.kv == KV::q8 ? GGML_TYPE_Q8_0 :
+                            o.kv == KV::q4 ? GGML_TYPE_Q4_0 : GGML_TYPE_F16;
+    std::unique_ptr<llama_context, decltype(&llama_free)> ctx(
+        llama_init_from_model(model.get(), cp), llama_free);
+    if (!ctx || llama_n_ctx_seq(ctx.get()) < unsigned(o.ctx))
+        throw std::runtime_error("El backend no pudo reservar el contexto solicitado");
+
+    std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch(
+        llama_batch_ext_init(ctx.get()), llama_batch_ext_free);
+    std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> sampler(
+        llama_sampler_init_greedy(), llama_sampler_free);
+    if (!batch || !sampler) throw std::runtime_error("Fallo al inicializar la inferencia");
+
+    const auto ready = Clock::now();
+    int pos = 0;
+    while (pos < int(ids.size())) {
+        int n = std::min(o.block, int(ids.size())-pos);
+        evaluate(ctx.get(), batch.get(), ids.data()+pos, pos, n, pos+n == int(ids.size()));
+        pos += n;
+    }
+    llama_synchronize(ctx.get());
+    const auto prefetched = Clock::now();
+    auto first = prefetched, last = prefetched;
+    int emitted = 0;
+    bool eog = false;
+    for (; emitted < o.limit;) {
+        auto id = llama_sampler_sample(sampler.get(), ctx.get(), -1);
+        if (id == LLAMA_TOKEN_NULL) throw std::runtime_error("Muestreo inválido");
+        if (llama_vocab_is_eog(vocab, id)) { eog = true; break; }
+        std::cout << piece(vocab, id) << std::flush;
+        last = Clock::now();
+        if (emitted == 0) first = last;
+        ++emitted;
+        if (emitted < o.limit) evaluate(ctx.get(), batch.get(), &id, pos++, 1, true);
+    }
+    std::cout << '\n';
+    size_t kv = 0, compute = 0;
+    for (const auto &entry : llama_get_memory_breakdown(ctx.get())) {
+        kv += entry.second.context;
+        compute += entry.second.compute;
+    }
+    const auto pre = ms(ready, prefetched);
+    const auto gen = ms(first, last);
+    std::cerr << "\nEDGECORE {\"backend\":\"cpu\",\"llama_rev\":\"" << LLAMA_REV
+              << "\",\"ctx\":" << o.ctx << ",\"allocated_ctx\":" << llama_n_ctx_seq(ctx.get())
+              << ",\"block\":" << o.block << ",\"threads\":" << o.threads
+              << ",\"kv\":\"" << ggml_type_name(cp.type_k)
+              << "\",\"prompt_tokens\":" << ids.size() << ",\"generated_tokens\":" << emitted
+              << ",\"needle_record_token\":" << needle_pos << ",\"evaluated_tokens\":" << pos
+              << ",\"stop\":\"" << (eog ? "eog" : "limit") << "\",\"setup_ms\":" << ms(start, ready)
+              << ",\"prefill_ms\":" << pre << ",\"prefill_tps\":" << (pre > 0 ? ids.size()*1000/pre : 0)
+              << ",\"generation_tps\":" << (gen > 0 ? std::to_string((emitted-1)*1000/gen) : "null")
+              << ",\"ttft_ms\":" << (emitted ? std::to_string(ms(start, first)) : "null")
+              << ",\"kv_estimated_bytes\":" << kv_bytes(o.ctx, o.block, o.kv)
+              << ",\"kv_with_aux_bytes\":" << kv << ",\"compute_bytes\":" << compute
+              << ",\"available_before_bytes\":" << available
+              << ",\"peak_rss_kib\":" << peak_kib() << "}\n";
+}
+} // namespace edge

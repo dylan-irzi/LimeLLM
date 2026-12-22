@@ -1,0 +1,75 @@
+#include "policy.hpp"
+#include <charconv>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <set>
+
+namespace {
+int number(const std::string &s, int lo, int hi) {
+    int n = 0;
+    const auto end = s.data() + s.size();
+    auto r = std::from_chars(s.data(), end, n);
+    if (r.ec != std::errc{} || r.ptr != end || n < lo || n > hi)
+        throw std::runtime_error("Número fuera de rango o inválido: " + s);
+    return n;
+}
+
+edge::Options parse(int argc, char **argv) {
+    edge::Options o;
+    std::set<std::string> seen;
+    for (int i = 1; i < argc; ++i) {
+        std::string k = argv[i];
+        if (!seen.insert(k).second) throw std::runtime_error("Opción repetida: " + k);
+        if (k == "--big") { o.big = true; continue; }
+        if (++i == argc) throw std::runtime_error("Falta el valor de " + k);
+        std::string v = argv[i];
+        if (k == "--model") o.model = v;
+        else if (k == "--ctx") o.ctx = number(v, 256, 131072);
+        else if (k == "--block") o.block = number(v, 1, 512);
+        else if (k == "--threads") o.threads = number(v, 1, 64);
+        else if (k == "--reserve-mib") o.reserve_mib = number(v, 0, 65536);
+        else if (k == "--max-new") o.limit = number(v, 1, 131071);
+        else if (k == "--prompt") o.prompt = v;
+        else if (k == "--file") {
+            std::ifstream f(v, std::ios::binary);
+            if (!f) throw std::runtime_error("No se pudo abrir " + v);
+            o.prompt.assign(std::istreambuf_iterator<char>(f), {});
+            if (f.bad()) throw std::runtime_error("Error leyendo la entrada");
+        } else if (k == "--needle") {
+            number(v, 100000, 999999);
+            if (v.size() != 6) throw std::runtime_error("Se necesitan seis dígitos");
+            o.needle = v;
+        } else if (k == "--depth") o.depth = number(v, 0, 100);
+        else if (k == "--kv") {
+            if (v == "q8_0") o.kv = edge::KV::q8;
+            else if (v == "q4_0") o.kv = edge::KV::q4;
+            else if (v == "f16") o.kv = edge::KV::f16;
+            else throw std::runtime_error("KV no admitida: " + v);
+        } else throw std::runtime_error("Opción desconocida: " + k);
+    }
+    if (o.model.empty() || seen.count("--prompt") + seen.count("--file") +
+        seen.count("--needle") != 1 || (o.depth >= 0) != !o.needle.empty() ||
+        (o.prompt.empty() && o.needle.empty()) || o.limit >= o.ctx || o.block > o.ctx)
+        throw std::runtime_error("Configuración inválida. Consulta --help.");
+    return o;
+}
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && std::string(argv[1]) == "--help") {
+        std::cout << "edgecore --model E2B.gguf (--prompt TEXTO | --file RUTA | "
+                     "--needle 123456 --depth 0..100)\n"
+                     "  [--ctx 8192] [--max-new 64] [--block 128] [--threads 4] "
+                     "[--big] [--kv f16|q8_0|q4_0] [--reserve-mib 1024]\n";
+        return 0;
+    }
+    try {
+        auto o = parse(argc, argv);
+        if (o.big) edge::bind_big(o.threads);
+        edge::generate(o);
+    } catch (const std::exception &e) {
+        std::cerr << "edgecore: " << e.what() << '\n';
+        return 1;
+    }
+}
