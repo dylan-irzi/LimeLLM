@@ -7,10 +7,16 @@
 #include "llama-ext.h"
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <cstdio>
 #include <memory>
 #include <vector>
+#ifdef EDGE_NPU2
+#include "../backends/disk/stream.hpp"
+void edge_disk_stream(edge::LayerStream *);
+void edge_npu_kv_changed();
+#endif
 
 namespace edge {
 namespace {
@@ -63,7 +69,8 @@ void append(Tokens &a, const Tokens &b) { a.insert(a.end(), b.begin(), b.end());
 
 // Una sola petición de texto. Separar delimitadores y contenido impide interpretar
 // marcadores escritos por el usuario como instrucciones de control del chat.
-Tokens prepare(const llama_vocab *v, const Options &o, int &needle_pos) {
+// doc: tokens iniciales que no dependen de la pregunta.
+Tokens prepare(const llama_vocab *v, const Options &o, int &needle_pos, int &doc) {
     const auto bos = llama_vocab_bos(v);
     if (bos == LLAMA_TOKEN_NULL || encode(v, "<|turn>", true).size() != 1 ||
         encode(v, "<turn|>", true).size() != 1)
@@ -73,11 +80,15 @@ Tokens prepare(const llama_vocab *v, const Options &o, int &needle_pos) {
     auto tail = encode(v, "<turn|>\n<|turn>model\n", true);
     if (o.depth < 0) {
         append(out, encode(v, o.prompt));
+        doc = int(out.size());
+        if (!o.question.empty()) append(out, encode(v, "\n" + o.question));
     } else {
         append(out, encode(v, "Lee el registro y localiza la clave de Faro.\n"));
         const auto record = encode(v, "\nLa clave de Faro es " + o.needle + ".\n");
-        const auto query = encode(v, "\n¿Cuál es la clave de Faro? Responde solo con sus seis dígitos.");
-        const int room = o.ctx - o.limit - int(out.size()+tail.size()+record.size()+query.size());
+        const auto query = encode(v, "\n" + (o.question.empty() ? std::string("¿Cuál es la clave de Faro? Responde solo con sus seis dígitos.") : o.question));
+        // Con --kv-cache el documento no puede depender de la longitud de la pregunta.
+        const int asked = o.cache.empty() ? int(query.size()) : 64;
+        const int room = o.ctx - o.limit - asked - int(out.size()+tail.size()+record.size());
         if (room < 0) throw std::runtime_error("Espacio insuficiente para la prueba");
         Tokens filler;
         for (int i = 0; int(filler.size()) < room; ++i) {
@@ -89,6 +100,7 @@ Tokens prepare(const llama_vocab *v, const Options &o, int &needle_pos) {
         needle_pos = int(out.size());
         append(out, record);
         out.insert(out.end(), filler.begin()+split, filler.begin()+room);
+        doc = int(out.size());
         append(out, query);
     }
     append(out, tail);
@@ -136,16 +148,30 @@ void generate(const Options &o) {
     mp.n_gpu_layers = 0;
     mp.load_mode = LLAMA_LOAD_MODE_MMAP;
     mp.lazy_mode = LLAMA_LAZY_MODE_ON;
+    if (o.disk) mp.use_extra_bufts = false;     // sin copia reempaquetada en RAM
     std::unique_ptr<llama_model, decltype(&llama_model_free)> model(
         llama_model_load_from_file(o.model.c_str(), mp), llama_model_free);
     if (!model) throw std::runtime_error("No se pudo cargar el GGUF");
     validate(model.get(), o.ctx);
     const auto *vocab = llama_model_get_vocab(model.get());
-    int needle_pos = -1;
-    auto ids = prepare(vocab, o, needle_pos);
+    int needle_pos = -1, doc = 0;
+    auto ids = prepare(vocab, o, needle_pos, doc);
+    // KV del documento en disco. La primera cifra identifica el modelo.
+    int cached = 0;
+    double load_ms = 0, save_ms = 0;
+    Tokens stored;
+    if (!o.cache.empty()) {
+        stored.push_back(llama_token(std::filesystem::file_size(o.model) % 0x7fffffff));
+        stored.insert(stored.end(), ids.begin(), ids.begin()+doc);
+        std::ifstream f(o.cache, std::ios::binary);
+        uint32_t head[3]{};
+        Tokens had(stored.size());
+        if (f.read(reinterpret_cast<char*>(head), sizeof head) && head[2] == stored.size() &&
+            f.read(reinterpret_cast<char*>(had.data()), had.size()*sizeof(llama_token)) && had == stored) cached = doc;
+    }
 #ifdef EDGE_RKNN
     const bool automatic = o.backend=="auto";
-    const bool enabled = o.backend!="cpu" && ids.size()>=size_t(o.block)*(automatic?4:1);
+    const bool enabled = o.backend!="cpu" && ids.size()-cached>=size_t(o.block)*(automatic?4:1);
     Accelerator accel(o.model,o.block,enabled ? o.npu_mib*MiB : 0,automatic);
 #endif
 
@@ -169,16 +195,35 @@ void generate(const Options &o) {
         llama_sampler_init_greedy(), llama_sampler_free);
     if (!batch || !sampler) throw std::runtime_error("Fallo al inicializar la inferencia");
 
+#ifdef EDGE_NPU2
+    std::unique_ptr<LayerStream> stream;
+    if (o.disk) { stream = std::make_unique<LayerStream>(o.model); edge_disk_stream(stream.get()); }
+    struct Unhook { ~Unhook() { edge_disk_stream(nullptr); } } unhook;
+#endif
     const auto ready = Clock::now();
+    if (cached) {
+        size_t n = 0;
+        Tokens had(stored.size());
+        if (!llama_state_seq_load_file(ctx.get(), o.cache.c_str(), 0, had.data(), had.size(), &n) || n != stored.size())
+            throw std::runtime_error("No se pudo restaurar " + o.cache + ". Bórralo para regenerarlo.");
+#ifdef EDGE_NPU2
+        edge_npu_kv_changed();
+#endif
+        load_ms = ms(ready, Clock::now());
+    }
 #ifdef EDGE_RKNN
     struct Input {
         llama_context *ctx;
         llama_batch_ext *batch;
         const Tokens &ids;
         std::exception_ptr error;
-    } input{ctx.get(),batch.get(),ids,{}};
-    int pos=edge_prefill(&input,int(ids.size()),o.block,[](void *data,int at,int n){
+        int base;
+    } input{ctx.get(),batch.get(),ids,{},cached};
+    auto prefill = [&](int to) {
+      const int total = to-input.base;
+      int done=edge_prefill(&input,total,o.block,[](void *data,int at,int n){
         auto &in=*static_cast<Input*>(data);
+        at+=in.base;
         try {
             evaluate(in.ctx,in.batch,in.ids.data()+at,at,n,at+n==int(in.ids.size()));
             return true;
@@ -187,8 +232,22 @@ void generate(const Options &o) {
             return false;
         }
     });
-    if(input.error) std::rethrow_exception(input.error);
-    if(pos!=int(ids.size())) throw std::runtime_error("Prefill incompleto");
+      if(input.error) std::rethrow_exception(input.error);
+      if(done!=total) throw std::runtime_error("Prefill incompleto");
+      input.base=to;
+    };
+    if (!o.cache.empty() && !cached) {
+        prefill(doc);
+        const auto t = Clock::now();
+        // Archivo temporal y cambio de nombre: un corte no deja una KV a medias.
+        const auto part = o.cache + ".tmp";
+        if (!llama_state_seq_save_file(ctx.get(), part.c_str(), 0, stored.data(), stored.size()))
+            throw std::runtime_error("No se pudo guardar " + o.cache);
+        std::filesystem::rename(part, o.cache);
+        save_ms = ms(t, Clock::now());
+    }
+    prefill(int(ids.size()));
+    int pos=int(ids.size());
 #else
     int pos = 0;
     while (pos < int(ids.size())) {
@@ -245,6 +304,11 @@ void generate(const Options &o) {
               << ",\"kv_estimated_bytes\":" << kv_bytes(o.ctx, o.block, o.kv)
               << ",\"kv_with_aux_bytes\":" << kv << ",\"compute_bytes\":" << compute
               << ",\"available_before_bytes\":" << available
+              << ",\"cached_tokens\":" << cached << ",\"kv_load_ms\":" << load_ms << ",\"kv_save_ms\":" << save_ms
+#ifdef EDGE_NPU2
+              << (stream ? ",\"disk_bytes\":" + std::to_string(stream->bytes) + ",\"disk_wait_ms\":" + std::to_string(stream->wait_us/1000) +
+                           ",\"disk_swaps\":" + std::to_string(stream->swaps) + ",\"disk_rss_kib\":" + std::to_string(stream->peak_kib) : "")
+#endif
               << ",\"peak_rss_kib\":" << peak_kib() << "}\n";
 }
 } // namespace edge

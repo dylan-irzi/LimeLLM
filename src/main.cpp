@@ -17,11 +17,15 @@ int number(const std::string &s, int lo, int hi) {
 
 edge::Options parse(int argc, char **argv) {
     edge::Options o;
+    bool block = false;
     std::set<std::string> seen;
     for (int i = 1; i < argc; ++i) {
         std::string k = argv[i];
         if (!seen.insert(k).second) throw std::runtime_error("Opción repetida: " + k);
         if (k == "--big") { o.big = true; continue; }
+#ifdef EDGE_NPU2
+        if (k == "--disk") { o.disk = true; continue; }
+#endif
         if (++i == argc) throw std::runtime_error("Falta el valor de " + k);
         std::string v = argv[i];
         if (k == "--model") o.model = v;
@@ -34,10 +38,14 @@ edge::Options parse(int argc, char **argv) {
         else if (k == "--npu-mib") o.npu_mib=number(v,24,2048);
 #endif
         else if (k == "--ctx") o.ctx = number(v, 256, 131072);
-        else if (k == "--block") o.block = number(v, 1, 512);
+        else if (k == "--block") { o.block = number(v, 1, 8192); block = true; }
         else if (k == "--threads") o.threads = number(v, 1, 64);
         else if (k == "--reserve-mib") o.reserve_mib = number(v, 0, 65536);
         else if (k == "--max-new") o.limit = number(v, 1, 131071);
+        else if (k == "--question") o.question = v;
+#ifdef EDGE_NPU2
+        else if (k == "--kv-cache") o.cache = v;
+#endif
         else if (k == "--prompt") o.prompt = v;
         else if (k == "--file") {
             std::ifstream f(v, std::ios::binary);
@@ -67,6 +75,11 @@ edge::Options parse(int argc, char **argv) {
     if (o.backend!="cpu" && o.block!=128 && o.block!=64 && o.block!=32)
         throw std::runtime_error("Usa bloques RKNN de 32, 64 o 128");
 #endif
+    if (o.disk && !block) o.block = std::min(2048, o.ctx);
+    if (o.disk && o.backend != "cpu") throw std::runtime_error("--disk solo funciona con --backend cpu");
+    if (!o.disk && o.block > 512) throw std::runtime_error("--block admite hasta 512 sin --disk");
+    if (!o.cache.empty() && o.question.empty() && o.needle.empty())
+        throw std::runtime_error("--kv-cache necesita --question");
     return o;
 }
 }
@@ -78,7 +91,8 @@ int main(int argc, char **argv) {
                      "  [--ctx 8192] [--max-new 64] [--block 128] [--threads 4] "
                      "[--big] [--kv f16|q8_0|q4_0] [--reserve-mib 1024]\n";
 #ifdef EDGE_RKNN
-        std::cout << "  [--backend cpu|auto|hybrid] [--npu-mib 128]\n";
+        std::cout << "  [--backend cpu|auto|hybrid] [--npu-mib 128]\n"
+                     "  [--question TEXTO] [--kv-cache RUTA] [--disk]\n";
 #endif
         return 0;
     }

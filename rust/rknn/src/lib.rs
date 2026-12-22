@@ -131,8 +131,8 @@ pub extern "C" fn edge_npu_rows(m: i32, min: i32, block: i32) -> i32 {
         .unwrap_or(block)
 }
 
-/// Atención del prefill: NPU o CPU según el tamaño. Coste por par consulta-clave
-/// medido en la placa. La NPU trabaja en teselas de 768 claves.
+/// Atención del prefill: NPU o CPU según el tamaño. Con 768 claves la NPU ya gana
+/// en la placa. Por debajo de 512 la tesela va medio vacía.
 #[no_mangle]
 pub extern "C" fn edge_npu_attention(tokens: i32, keys: i64, dim: i32) -> bool {
     tokens >= 32 && keys >= ATTENTION_KEYS && dim > 0 && dim % 32 == 0 && dim <= 1024
@@ -148,6 +148,13 @@ mod tests {
         Unit { k, n, bytes: k as u64 * n as u64, selected: 9, reserved: 0 }
     }
 
+    #[test]
+    fn attention_moves_with_context() {
+        assert!(!edge_npu_attention(1, 16384, 512)); // generación
+        assert!(!edge_npu_attention(128, 256, 256));
+        assert!(edge_npu_attention(128, 768, 256));
+        assert!(edge_npu_attention(128, 16384, 512));
+    }
     #[test]
     fn budget_is_respected() {
         let mut u = vec![unit(1536, 12288); 15];

@@ -18,6 +18,7 @@
 //   EDGE_NPU_ATTN_MIB   límite de la copia INT8 de la KV (defecto 256)
 //   EDGE_BF16=0         desactiva los kernels CPU propios (BF16 y tanh)
 #include "accelerator.hpp"
+#include "../disk/stream.hpp"
 #include "npu_attention.hpp"
 #include "ggml-backend.h"
 #include "ggml-cpu-impl.h"
@@ -651,6 +652,8 @@ void warn_clock() {
     std::ifstream("/sys/class/devfreq/fdab0000.npu/max_freq") >> top;
     if (now && now < top / 2) std::fprintf(stderr, "RKNN: aviso, NPU a %llu MHz de %llu MHz\n", now / 1000000, top / 1000000);
 }
+static edge::LayerStream *stream = nullptr;
+void edge_disk_stream(edge::LayerStream *s) { stream = s; }
 // Para medir calidad en un mismo proceso con y sin NPU.
 void edge_npu_enable(bool on) { if (state) state->enabled = on; }
 // Llamar si la KV cambia sin pasar por el grafo.
@@ -747,7 +750,10 @@ NpuStats Accelerator::stats() const {
 
 extern "C" bool __wrap_ggml_cpu_extra_compute_forward(ggml_compute_params *p, ggml_tensor *op) {
     if (profiling && p->ith == 0) profile.mark(op);
-    if (p->ith == 0) track_kv(op);
+    if (p->ith == 0) {
+        track_kv(op);
+        if (stream) stream->node(op);
+    }
     if (auto *w = find(op)) return compute(p, op, *w);
     return compute_bf16(p, op) || compute_tanh(p, op) || compute_attention(p, op) || __real_ggml_cpu_extra_compute_forward(p, op);
 }

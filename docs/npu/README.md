@@ -32,7 +32,8 @@ Orden intercalado, cuatro hilos en los núcleos grandes, bloque 128, KV Q8_0. Me
   | 16384 | CPU | 3,0 s | 185,1 s | 88,5 | 188,1 s | 2,5 tok/s |
   | 16384 | NPU | 4,6 s | 138,3 s | **118,5** | **142,9 s** | 2,8 tok/s |
 
-  La ventaja de la NPU baja de +61 % a +34 %: la atención sigue en CPU y su coste crece con el cuadrado del texto. La generación se calcula con solo 6 tokens y la placa caliente: es orientativa.
+  **Superado:** con la atención en NPU son 29–32 s y 65–71 s. Ver [long-context.md](long-context.md).
+  La ventaja de la NPU baja de +61 % a +34 %: la atención seguía en CPU y su coste crece con el cuadrado del texto. La generación se calcula con solo 6 tokens y la placa caliente: es orientativa.
 - El contexto de 131.072 se reservó completo (RSS 4,0 GiB) pero **no se llenó**.
 
 ## Límite térmico
