@@ -1,10 +1,24 @@
 # EdgeCore · Gemma 4 E2B en Linux ARM64
 
-**Orange Pi 5**. La [variante 0.2 con planificador Rust y RKNN](docs/rk3588.md) ya se ejecutó en la placa. Se verificó el uso de los tres núcleos NPU durante el prefill. La CPU sigue siendo más rápida en la prueba completa. El resto de esta guía corresponde al paquete 0.1 para CPU.
+Motor de inferencia local de texto para Orange Pi 5 de 8 GB (RK3588S). C++17 sobre una revisión fijada de llama.cpp, con backend NPU propio en C++ y Rust. La CLI ejecuta un turno por proceso, envía el texto a stdout y las métricas JSON a stderr.
 
-Prototipo de inferencia local de texto para Orange Pi 5 de 8 GB. Usa C++17 y una revisión fijada de llama.cpp, enlace estático de los componentes de inferencia, backend CPU, pesos GGUF mapeados y embeddings por capa bajo demanda. La CLI ejecuta un turno por proceso y envía los tokens a stdout. Los avisos y las métricas JSON van a stderr.
+## Motor principal: NPU, CPU y borrador
 
-**Estado de 0.1**. Hay binario AArch64 y pruebas de integración en Ubuntu x86-64 y QEMU. El binario estático funciona también en la placa. Falta validar 131 072 posiciones. La primera versión no incluye aceleración NPU/GPU, servicio, API, web, persistencia de sesiones ni paginación propia. Véanse [auditoría y arquitectura](docs/auditoria.md) y [pruebas iniciales](docs/pruebas.md).
+```bash
+bash tools/npu/deploy.sh    # desde el PC: compila en la placa, en /documents/edgecore/experimental/npu
+# en la placa
+bin/edgecore-npu-exp --model /documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf --prompt 'Tu pregunta'
+```
+
+- La NPU procesa los textos largos. Los A76 generan la respuesta.
+- El borrador oficial de Google acelera la escritura: entre 15 y 28 tok/s con textos cortos y la placa fresca. Con 8192 tokens o más casi no mejora.
+- Si falta RAM para la NPU, sigue en CPU. `--backend cpu` y `--draft off` desactivan cada parte.
+
+Medidas y límites: [NPU](docs/npu/README.md), [textos largos](docs/npu/long-context.md), [escritura y borrador](docs/npu/writing.md), [expertos en SSD](docs/npu/experts.md).
+
+El motor nativo en Rust 0.3, solo CPU, está en la rama `rust-native`.
+
+El resto de esta guía corresponde al paquete 0.1 para CPU. Véanse también la [variante 0.2](docs/rk3588.md), la [auditoría](docs/auditoria.md) y las [pruebas iniciales](docs/pruebas.md).
 
 ## Usar el paquete de Linux ARM64
 

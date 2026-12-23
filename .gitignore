@@ -13,3 +13,4 @@ rust/target/
 /bin/
 /libedgecore_runtime.a
 rust/rknn/target/
+/target/
