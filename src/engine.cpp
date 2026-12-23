@@ -140,11 +140,18 @@ std::string piece(const llama_vocab *v, llama_token id) {
 }
 } // namespace
 
-void generate(const Options &o) {
+void generate(const Options &asked) {
+    Options o = asked;
+    o.draft = find_draft(asked);
     const auto start = Clock::now();
     Backend runtime;
     const auto available = llama_get_memory_available();
-    check_memory(available, std::filesystem::file_size(o.model), o);
+    const auto weights = std::filesystem::file_size(o.model);
+    if (o.backend == "auto") try { check_memory(available, weights, o); } catch (const std::exception &) {
+        std::fputs("edgecore: sin RAM para la NPU, sigue en CPU\n", stderr);
+        o.backend = "cpu";
+    }
+    check_memory(available, weights, o);
 
     auto mp = llama_model_default_params();
     mp.n_gpu_layers = 0;
@@ -203,8 +210,13 @@ void generate(const Options &o) {
 #endif
     std::unique_ptr<Draft> draft;
     if (!o.draft.empty()) {
-        draft = std::make_unique<Draft>(o.draft, ctx.get(), cp);
-        if (const char *v = std::getenv("EDGE_DRAFT_SURE")) draft->sure = std::atof(v);
+        try { draft = std::make_unique<Draft>(o.draft, ctx.get(), cp); }
+        catch (const std::exception &e) {
+            if (asked.draft != "auto") throw;
+            std::cerr << "edgecore: " << e.what() << ". Sigue sin borrador.\n";
+        }
+        const char *v = std::getenv("EDGE_DRAFT_SURE");
+        if (draft && v) draft->sure = std::atof(v);
     }
     const auto ready = Clock::now();
     if (cached) {

@@ -1,4 +1,5 @@
 #include "policy.hpp"
+#include <filesystem>
 #include <fstream>
 #include <sched.h>
 #include <sys/resource.h>
@@ -9,6 +10,20 @@ long peak_kib() {
     rusage usage{};
     if (getrusage(RUSAGE_SELF, &usage)) throw std::runtime_error("getrusage falló");
     return usage.ru_maxrss;
+}
+
+std::string find_draft(const Options &o) {
+    if (o.draft == "off") return {};
+    if (o.draft != "auto") return o.draft;
+    if (o.disk || o.draft_max >= o.block) return {};
+    namespace fs = std::filesystem;
+    std::error_code e;
+    const auto exe = fs::read_symlink("/proc/self/exe", e).parent_path();
+    for (const auto &dir : {fs::path(o.model).parent_path(), exe, exe.parent_path()}) {
+        const auto file = dir / "gemma-4-E2B-it-assistant-q8_0.gguf";
+        if (fs::is_regular_file(file, e)) return file.string();
+    }
+    return {};
 }
 
 // Respetar el cpuset del servicio. No suponer que los A76 son siempre CPU 4..7.

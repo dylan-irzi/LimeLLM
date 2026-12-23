@@ -8,12 +8,16 @@ namespace edge {
 enum class KV { f16, q8, q4 };
 
 struct Options {
+#ifdef EDGE_NPU2
+    std::string backend="auto";
+#else
     std::string backend="cpu";
+#endif
     int npu_mib=1024;    // con 128 el prefill de 8192 tokens tarda 52 s en vez de 29
     std::string model, prompt, needle;
     std::string question;       // pregunta sobre --file o --needle
     std::string cache;          // KV del documento en disco
-    std::string draft;          // borrador para generación especulativa
+    std::string draft="auto";   // borrador para generación especulativa: ruta, auto u off
     int draft_max = 3;          // 3 y el token pendiente llenan el núcleo de 4 filas
     int ctx = 8192, block = 128, threads = 4, limit = 64, reserve_mib = 1024;
     int depth = -1;
@@ -49,6 +53,8 @@ inline void check_memory(uint64_t available, uint64_t weights, const Options &o)
             std::to_string((weights + extra) / MiB) + " MiB.");
 }
 void bind_big(int threads);
+// Ruta del borrador, o vacío. auto busca junto al modelo y al ejecutable.
+std::string find_draft(const Options &o);
 long peak_kib();
 void generate(const Options &);
 } // namespace edge

@@ -8,6 +8,7 @@ static_assert(kv_bytes(8192,512,KV::f16) == 60 * MiB);
 static_assert(kv_bytes(256,128,KV::f16) == 9 * MiB / 2);
 int main() {
     Options o;
+    o.backend="cpu";
     const auto budget = kv_bytes(o.ctx, o.block, o.kv) + 3072 * MiB;
     check_length(131008, 64, 131072);
     check_memory(budget, 2048 * MiB, o);
