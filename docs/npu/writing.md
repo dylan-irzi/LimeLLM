@@ -23,11 +23,37 @@ En caliente la placa llega a 86–88 °C (primer límite del kernel: 75 °C, seg
 
 Una segunda serie sin contexto dio 66 y 95 ms (1,4×). Los lotes de 2 y 3 son más caros que el de 4 porque el producto Q4_0 empaquetado trabaja de cuatro en cuatro filas.
 
-## Generación especulativa: estimación, no medida
+## Generación especulativa
 
-Google publica un borrador para E2B (`google/gemma-4-E2B-it-assistant`, 78 M de parámetros, 157.565.344 bytes, Apache 2.0). La revisión de llama.cpp en uso ya incluye la arquitectura `gemma4-assistant`, que comparte la KV del modelo grande. El modelo grande verifica cada token.
+`--draft gemma-4-E2B-it-assistant-q8_0.gguf`. El borrador oficial de Google propone 3 tokens y el modelo grande los verifica en un lote de 4. Medido con 128 tokens, dos ejecuciones alternadas por caso, empezando a 56–57 °C:
 
-Con 3 borradores por paso, 18–20 ms supuestos para generarlos y entre 48 y 72 % de aceptación publicada en otros equipos (2,4–3,1 tokens por paso), la cuenta da 21–28 tok/s con texto corto, 16–21 con 8192 y 12–16 con 16384, siempre con la placa fresca. Faltan por medir la aceptación en español, el coste real del borrador y el efecto térmico.
+| Texto | Sin borrador | Con borrador | Propuestas aceptadas |
+|---|---|---|---|
+| Código en Python | 10,7 / 13,3 tok/s | **26,2 / 28,2** | 79 de 125 |
+| Correo formal | 13,9 / 13,6 | **21,6 / 21,4** | 69 de 155 |
+| Explicación técnica | 13,2 / 13,8 | **17,6 / 18,8** | 51 de 177 |
+| Cuento | 13,3 / 13,4 | **15,7 / 15,4** | 41 de 203 |
+| Pregunta sobre 8192 tokens | 9,6 / 11,0 | 11,3 / 10,3 | 37 de 171 |
+| Pregunta sobre 16384 tokens | 8,5 / 9,0 | 9,4 / 8,9 | 39 de 152 |
+
+Con textos largos no hay mejora fuera del ruido térmico: verificar 4 tokens cuesta 1,5–1,9 veces lo que uno por la atención sobre miles de claves. El texto de prueba, con registros casi iguales, es además un caso desfavorable: el peso se reparte entre muchas claves.
+
+Fidelidad: comparado token a token, el texto corto (4 casos) coincide y las ventajas entre candidatos son idénticas. En los largos las ventajas varían hasta 0,3 logits, probablemente por redondeo al cambiar el orden de las sumas (no comprobado), y con 8192 cambió el token 126 de 128, un empate con 0,02 de ventaja. Las claves de la aguja y del Registro 100 salen correctas con 8192 y 16384.
+
+RAM: 0,11 GiB más. Archivo: 85,2 MB.
+
+Detalles:
+
+- La KV es la del modelo grande. El borrador no escribe en ella; las propuestas rechazadas se retiran con `llama_memory_seq_rm`.
+- Cabeza por grupos (`draft_head.hpp`): evalúa 4096 tokens de 262144, como la implementación de referencia. Junto con la elección directa del máximo, cada propuesta baja de unos 6,5 a 2,2–5,8 ms con texto corto, según la temperatura.
+- Si el primer candidato tiene poca ventaja (1 logit, creciente con la posición) no se propone nada. `EDGE_DRAFT_SURE` fija otro umbral.
+- La atención salta la fila V de las claves con peso relativo inferior a 3e-10. Con 16384 tokens la atención por token baja un 25 %.
+
+Descartado: borrador en Q4_0 (acepta la mitad), solo su vocabulario en Q4_0 (acepta menos y no ahorra), BF16 (no acepta más y tarda el doble), suma de V en FP16 (poca ganancia y error superior a 1e-4), relleno entre paneles de V (sin efecto).
+
+Preparación en el PC, sin torch ni transformers, con los archivos de `google/gemma-4-E2B-it-assistant` (sha256 del modelo `93682eb1c976…`):
+
+`python -I tools/npu/convert_draft.py LLAMA/gguf-py CARPETA SALIDA.gguf q8_0`
 
 ## Valor por defecto corregido
 

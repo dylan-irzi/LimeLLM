@@ -1,4 +1,5 @@
 #include "policy.hpp"
+#include "draft.hpp"
 #ifdef EDGE_RKNN
 #include "accelerator.hpp"
 #include <exception>
@@ -110,15 +111,16 @@ Tokens prepare(const llama_vocab *v, const Options &o, int &needle_pos, int &doc
 
 // No hay cambio de ventana global ni reconstrucción de posiciones.
 void evaluate(llama_context *ctx, llama_batch_ext *batch,
-              const llama_token *ids, int pos, int count, bool logits) {
+              const llama_token *ids, int pos, int count, bool logits, bool all = false) {
     llama_batch_ext_clear(batch);
     for (int i = 0; i < count; ++i) {
         const int ix = llama_batch_ext_add_token(batch, 0, ids[i]);
         const llama_pos absolute = pos+i;
-        if (ix < 0 || !llama_batch_ext_set_pos(batch, ix, &absolute))
+        if (ix < 0 || !llama_batch_ext_set_pos(batch, ix, &absolute) ||
+            (all && !llama_batch_ext_set_output_logits(batch, ix, true)))
             throw std::runtime_error("No se pudo incluir el token en el lote");
     }
-    if (logits && !llama_batch_ext_set_output_logits(batch, count-1, true))
+    if (logits && !all && !llama_batch_ext_set_output_logits(batch, count-1, true))
         throw std::runtime_error("No se pudieron solicitar logits");
     const int rc = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch);
     if (rc) throw std::runtime_error("llama_process falló en posición " +
@@ -178,7 +180,8 @@ void generate(const Options &o) {
     auto cp = llama_context_default_params();
     cp.n_ctx = o.ctx;
     cp.n_batch = cp.n_ubatch = o.block;
-    cp.n_seq_max = cp.n_outputs_max = 1;
+    cp.n_seq_max = 1;
+    cp.n_outputs_max = o.draft.empty() ? 1 : o.draft_max + 1;
     cp.n_threads = cp.n_threads_batch = o.threads;
     cp.swa_full = cp.offload_kqv = cp.op_offload = false;
     cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
@@ -191,15 +194,18 @@ void generate(const Options &o) {
 
     std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch(
         llama_batch_ext_init(ctx.get()), llama_batch_ext_free);
-    std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> sampler(
-        llama_sampler_init_greedy(), llama_sampler_free);
-    if (!batch || !sampler) throw std::runtime_error("Fallo al inicializar la inferencia");
+    if (!batch) throw std::runtime_error("Fallo al inicializar la inferencia");
 
 #ifdef EDGE_NPU2
     std::unique_ptr<LayerStream> stream;
     if (o.disk) { stream = std::make_unique<LayerStream>(o.model); edge_disk_stream(stream.get()); }
     struct Unhook { ~Unhook() { edge_disk_stream(nullptr); } } unhook;
 #endif
+    std::unique_ptr<Draft> draft;
+    if (!o.draft.empty()) {
+        draft = std::make_unique<Draft>(o.draft, ctx.get(), cp);
+        if (const char *v = std::getenv("EDGE_DRAFT_SURE")) draft->sure = std::atof(v);
+    }
     const auto ready = Clock::now();
     if (cached) {
         size_t n = 0;
@@ -261,15 +267,38 @@ void generate(const Options &o) {
     auto first = prefetched, last = prefetched;
     int emitted = 0;
     bool eog = false;
-    for (; emitted < o.limit;) {
-        auto id = llama_sampler_sample(sampler.get(), ctx.get(), -1);
-        if (id == LLAMA_TOKEN_NULL) throw std::runtime_error("Muestreo inválido");
-        if (llama_vocab_is_eog(vocab, id)) { eog = true; break; }
+    // Devuelve false cuando hay que parar.
+    auto emit = [&](llama_token id) {
+        if (llama_vocab_is_eog(vocab, id)) { eog = true; return false; }
         std::cout << piece(vocab, id) << std::flush;
         last = Clock::now();
         if (emitted == 0) first = last;
-        ++emitted;
-        if (emitted < o.limit) evaluate(ctx.get(), batch.get(), &id, pos++, 1, true);
+        return ++emitted < o.limit;
+    };
+    auto id = pick(ctx.get(), -1);
+    bool more = emit(id);
+    if (draft && more) draft->observe(-1);
+    Tokens step;
+    while (more) {
+        // El último token emitido y las propuestas se evalúan en un solo lote.
+        step.assign(1, id);
+        if (draft) draft->propose(id, pos, std::min(o.draft_max, o.limit-emitted-1), step);
+        const int n = int(step.size())-1;
+        evaluate(ctx.get(), batch.get(), step.data(), pos, n+1, true, true);
+        int good = 0;
+        for (;; ++good) {
+            id = pick(ctx.get(), good);
+            more = emit(id);
+            if (!more || good == n || id != step[good+1]) break;
+        }
+        pos += good+1;
+        if (n) {
+            ++draft->steps;
+            draft->accepted += good;
+            if (!llama_memory_seq_rm(llama_get_memory(ctx.get()), 0, pos, -1))
+                throw std::runtime_error("No se pudieron retirar las propuestas rechazadas");
+        }
+        if (draft && more) draft->observe(good);
     }
     std::cout << '\n';
     size_t kv = 0, compute = 0;
@@ -291,6 +320,9 @@ void generate(const Options &o) {
 #else
     std::cerr << "\"backend\":\"cpu\",";
 #endif
+    if (draft) std::cerr << "\"draft_max\":" << o.draft_max << ",\"draft_steps\":" << draft->steps
+                         << ",\"draft_proposed\":" << draft->proposed << ",\"draft_accepted\":" << draft->accepted
+                         << ",\"draft_ms\":" << draft->ms << ",";
     std::cerr << "\"llama_rev\":\"" << LLAMA_REV
               << "\",\"ctx\":" << o.ctx << ",\"allocated_ctx\":" << llama_n_ctx_seq(ctx.get())
               << ",\"block\":" << o.block << ",\"threads\":" << o.threads

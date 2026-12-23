@@ -19,6 +19,7 @@
 //   EDGE_BF16=0         desactiva los kernels CPU propios (BF16 y tanh)
 #include "accelerator.hpp"
 #include "../disk/stream.hpp"
+#include "draft_head.hpp"
 #include "npu_attention.hpp"
 #include "ggml-backend.h"
 #include "ggml-cpu-impl.h"
@@ -481,6 +482,23 @@ bool compute_attention(ggml_compute_params *p, ggml_tensor *op) {
     return true;
 }
 
+// Última matriz del borrador: solo los grupos de tokens más probables.
+edge::DraftHead *draft_head = nullptr;
+bool compute_draft_head(ggml_compute_params *p, ggml_tensor *op) {
+    if (!draft_head || op->op != GGML_OP_MUL_MAT) return false;
+    const auto *w = op->src[0], *x = op->src[1];
+    auto &h = *draft_head;
+    if (w->ne[0] != h.width || w->ne[1] != h.tokens || w->type != GGML_TYPE_Q8_0 || ggml_nrows(x) != 1 ||
+        x->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32) return false;
+    auto *out = static_cast<float *>(op->data);
+    std::fill(out + int64_t(h.tokens) * p->ith / p->nth, out + int64_t(h.tokens) * (p->ith + 1) / p->nth,
+              -std::numeric_limits<float>::infinity());
+    if (p->ith == 0) h.choose(static_cast<const float *>(x->data));
+    ggml_barrier(p->threadpool);
+    h.score(static_cast<const uint8_t *>(w->data), w->nb[1], h.top * p->ith / p->nth, h.top * (p->ith + 1) / p->nth, out);
+    return true;
+}
+
 // La copia INT8 de la KV debe saber qué filas cambian.
 void track_kv(const ggml_tensor *op) {
     const auto *rows = op->src[1];
@@ -654,6 +672,7 @@ void warn_clock() {
 }
 static edge::LayerStream *stream = nullptr;
 void edge_disk_stream(edge::LayerStream *s) { stream = s; }
+void edge_draft_head(edge::DraftHead *h) { draft_head = h; }
 // Para medir calidad en un mismo proceso con y sin NPU.
 void edge_npu_enable(bool on) { if (state) state->enabled = on; }
 // Llamar si la KV cambia sin pasar por el grafo.
@@ -755,5 +774,6 @@ extern "C" bool __wrap_ggml_cpu_extra_compute_forward(ggml_compute_params *p, gg
         if (stream) stream->node(op);
     }
     if (auto *w = find(op)) return compute(p, op, *w);
+    if (compute_draft_head(p, op)) return true;
     return compute_bf16(p, op) || compute_tanh(p, op) || compute_attention(p, op) || __real_ggml_cpu_extra_compute_forward(p, op);
 }

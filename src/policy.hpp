@@ -13,6 +13,8 @@ struct Options {
     std::string model, prompt, needle;
     std::string question;       // pregunta sobre --file o --needle
     std::string cache;          // KV del documento en disco
+    std::string draft;          // borrador para generación especulativa
+    int draft_max = 3;          // 3 y el token pendiente llenan el núcleo de 4 filas
     int ctx = 8192, block = 128, threads = 4, limit = 64, reserve_mib = 1024;
     int depth = -1;
     bool big = false;

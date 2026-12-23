@@ -1,5 +1,6 @@
 // Contrasta los kernels con un cálculo directo. Mismo código en x86 y ARM64.
 #include "attention.hpp"
+#include "draft_head.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <random>
@@ -120,6 +121,36 @@ int main() {
             for (int c = 0; c < dv; ++c) { const double r = y[c] / sum, e = out2[i * dv + c] - r; d += e * e; n += r * r; }
         }
         check(std::sqrt(d / n) < 1e-4, "atención");
+    }
+    {   // Cabeza por grupos: con todos los grupos coincide con el producto completo; con menos, solo rellena los suyos.
+        constexpr int W = 64, C = 16, N = 256;
+        edge::DraftHead h;
+        h.width = W; h.clusters = C; h.tokens = N;
+        std::normal_distribution<float> g(0, 1);
+        std::vector<float> x(W);
+        for (auto &e : x) e = g(rng);
+        h.centroids.resize(C * W);
+        for (auto &e : h.centroids) e = g(rng);
+        h.order.resize(N);
+        for (int i = 0; i < N; ++i) h.order[i] = (i * 37) % N;
+        std::vector<Q8Block> w(N * W / 32);
+        for (auto &b : w) { b.d = 0x2400 + rng() % 512; for (auto &e : b.q) e = int(rng() % 255) - 127; }
+        for (int top : {C, 3}) {
+            h.top = top;
+            std::vector<float> out(N, -INFINITY);
+            h.choose(x.data());
+            h.score(reinterpret_cast<uint8_t *>(w.data()), W / 32 * 34, 0, 1, out.data());
+            h.score(reinterpret_cast<uint8_t *>(w.data()), W / 32 * 34, 1, top, out.data());
+            int filled = 0;
+            double err = 0, norm = 0;
+            for (int i = 0; i < N; ++i) if (std::isfinite(out[i])) {
+                ++filled;
+                double y = 0;
+                for (int e = 0; e < W; ++e) y += double(x[e]) * w[i * W / 32 + e / 32].q[e % 32] * half_to_float(w[i * W / 32 + e / 32].d);
+                err += (out[i] - y) * (out[i] - y); norm += y * y;
+            }
+            check(filled == top * N / C && std::sqrt(err / norm) < .01, "cabeza por grupos");
+        }
     }
 #if defined(__aarch64__)
     for (float v = -16; v <= 0; v += .0031f) {

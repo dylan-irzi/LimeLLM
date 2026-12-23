@@ -43,6 +43,8 @@ edge::Options parse(int argc, char **argv) {
         else if (k == "--reserve-mib") o.reserve_mib = number(v, 0, 65536);
         else if (k == "--max-new") o.limit = number(v, 1, 131071);
         else if (k == "--question") o.question = v;
+        else if (k == "--draft") o.draft = v;
+        else if (k == "--draft-max") o.draft_max = number(v, 1, 15);
 #ifdef EDGE_NPU2
         else if (k == "--kv-cache") o.cache = v;
 #endif
@@ -76,6 +78,8 @@ edge::Options parse(int argc, char **argv) {
         throw std::runtime_error("Usa bloques RKNN de 32, 64 o 128");
 #endif
     if (o.disk && !block) o.block = std::min(2048, o.ctx);
+    if (!o.draft.empty() && o.draft_max >= o.block) throw std::runtime_error("--draft-max debe ser menor que --block");
+    if (o.disk && !o.draft.empty()) throw std::runtime_error("--draft no es compatible con --disk");
     if (o.disk && o.backend != "cpu") throw std::runtime_error("--disk solo funciona con --backend cpu");
     if (!o.disk && o.block > 512) throw std::runtime_error("--block admite hasta 512 sin --disk");
     if (!o.cache.empty() && o.question.empty() && o.needle.empty())
@@ -89,7 +93,8 @@ int main(int argc, char **argv) {
         std::cout << "edgecore --model E2B.gguf (--prompt TEXTO | --file RUTA | "
                      "--needle 123456 --depth 0..100)\n"
                      "  [--ctx 8192] [--max-new 64] [--block 128] [--threads 4] "
-                     "[--big] [--kv f16|q8_0|q4_0] [--reserve-mib 1024]\n";
+                     "[--big] [--kv f16|q8_0|q4_0] [--reserve-mib 1024]\n"
+                     "  [--draft BORRADOR.gguf] [--draft-max 3]\n";
 #ifdef EDGE_RKNN
         std::cout << "  [--backend cpu|auto|hybrid] [--npu-mib 1024]\n"
                      "  [--question TEXTO] [--kv-cache RUTA] [--disk]\n";

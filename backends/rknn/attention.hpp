@@ -42,6 +42,10 @@ inline float32x4_t exp_neg(float32x4_t x) {
 }
 #endif
 
+// Peso relativo por debajo del cual una clave no suma V. Con 131072 claves el
+// error relativo no pasa de 4e-5, muy inferior al de la KV en Q8_0.
+constexpr float kSkip = 3e-10f;
+
 inline void attention_q8(const AttnJob &j) {
     constexpr int T = 64, Q = 64, G = 4, P = 16;
     constexpr float inf = std::numeric_limits<float>::infinity();
@@ -73,6 +77,7 @@ inline void attention_q8(const AttnJob &j) {
         for (int64_t t = j.from; t < end; t += T) {
             const int nk = int(std::min<int64_t>(T, end - t));
             bool ready = false;
+            uint64_t done = 0;      // filas V de la tesela ya descuantizadas
             for (int g = 0; g < groups; ++g) {
                 bool any = false;
                 for (int i = 0; i < G; ++i) {
@@ -86,13 +91,17 @@ inline void attention_q8(const AttnJob &j) {
                     }
                 }
                 if (!any) continue;
-                if (!ready) {   // V: [panel de 16 columnas][clave][16]
+                if (!ready) {
                     ready = true;
                     for (int k = 0; k < nk; ++k) {
                         const auto *r = reinterpret_cast<const Q8Block *>(j.k + (t + k) * j.k_stride);
                         for (int b = 0; b < kb; ++b) kd[size_t(k) * kb + b] = half_to_float(r[b].d);
                     }
-                    for (int k = 0; k < nk; ++k) {
+                }
+                // V: [panel de 16 columnas][clave][16]. Solo las filas que alguna consulta usa.
+                auto values = [&](uint64_t use) {
+                    for (uint64_t left = use & ~done; left; left &= left - 1) {
+                        const int k = __builtin_ctzll(left);
                         const auto *r = reinterpret_cast<const Q8Block *>(j.v + (t + k) * j.v_stride);
                         for (int b = 0; b < vb; ++b) {
                             const float d = half_to_float(r[b].d);
@@ -112,7 +121,8 @@ inline void attention_q8(const AttnJob &j) {
                             }
                         }
                     }
-                }
+                    done |= use;
+                };
                 const int8_t *qg = &qi[size_t(g) * kb * G * 32];
                 const float *dg = &dq[size_t(g) * kb * G];
                 float *ag = &acc[size_t(g) * G * j.dv];
@@ -140,13 +150,18 @@ inline void attention_q8(const AttnJob &j) {
                 const auto base = vbslq_f32(vceqq_f32(now, vdupq_n_f32(-inf)), vdupq_n_f32(0), now);
                 const auto shrink = exp_neg(vsubq_f32(old, base));
                 auto total = vmulq_f32(vld1q_f32(sg), shrink);
+                uint64_t use = 0;
+                int list[T], count = 0;
                 for (int k = 0; k < nk; ++k) {
                     const auto e = exp_neg(vsubq_f32(vld1q_f32(w + k * G), base));
                     total = vaddq_f32(total, e);
                     vst1q_f32(w + k * G, e);
+                    if (vmaxvq_f32(e) > kSkip) { use |= uint64_t(1) << k; list[count++] = k; }
                 }
                 vst1q_f32(tg, now);
                 vst1q_f32(sg, total);
+                if (!count) continue;   // el máximo no cambia, así que shrink es 1
+                values(use);
                 for (int c = 0; c < j.dv / P; ++c) {    // acc: [panel][4 consultas][16]
                     float *o = ag + c * G * P;
                     const float *x = &v[size_t(c) * T * P];
@@ -157,7 +172,8 @@ inline void attention_q8(const AttnJob &j) {
                         y[2][i] = vmulq_laneq_f32(vld1q_f32(o + 2 * P + i * 4), shrink, 2);
                         y[3][i] = vmulq_laneq_f32(vld1q_f32(o + 3 * P + i * 4), shrink, 3);
                     }
-                    for (int k = 0; k < nk; ++k) {
+                    for (int n = 0; n < count; ++n) {
+                        const int k = list[n];
                         const auto e = vld1q_f32(w + k * G);
                         for (int i = 0; i < 4; ++i) {
                             const auto z = vld1q_f32(x + k * P + i * 4);
@@ -170,6 +186,7 @@ inline void attention_q8(const AttnJob &j) {
                     for (int r = 0; r < G; ++r) for (int i = 0; i < 4; ++i) vst1q_f32(o + r * P + i * 4, y[r][i]);
                 }
 #else
+                values(nk == 64 ? ~uint64_t(0) : (uint64_t(1) << nk) - 1);
                 for (int i = 0; i < G; ++i) {
                     float best = tg[i];
                     for (int k = 0; k < nk; ++k) {
