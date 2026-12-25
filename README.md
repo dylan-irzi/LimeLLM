@@ -1,20 +1,36 @@
-# EdgeCore · Gemma 4 E2B en Linux ARM64
+# LimeLLM · Gemma 4 E2B en Linux ARM64
 
-Motor de inferencia local de texto para Orange Pi 5 de 8 GB (RK3588S). C++17 sobre una revisión fijada de llama.cpp, con backend NPU propio en C++ y Rust. La CLI ejecuta un turno por proceso, envía el texto a stdout y las métricas JSON a stderr.
+Motor de inferencia local de texto e imágenes para Orange Pi 5 de 8 GB (RK3588S). C++17 sobre una revisión fijada de llama.cpp, con backend NPU propio en C++ y Rust. La CLI ejecuta un turno por proceso, envía el texto a stdout y las métricas JSON a stderr.
 
 ## Motor principal: NPU, CPU y borrador
 
 ```bash
 bash tools/npu/deploy.sh    # desde el PC: compila en la placa, en /documents/edgecore/experimental/npu
 # en la placa
-bin/edgecore-npu-exp --model /documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf --prompt 'Tu pregunta'
+bin/limellm-npu-exp --model /documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf --prompt 'Tu pregunta'
 ```
 
 - La NPU procesa los textos largos. Los A76 generan la respuesta.
 - El borrador oficial de Google acelera la escritura: entre 15 y 28 tok/s con textos cortos y la placa fresca. Con 8192 tokens o más casi no mejora.
 - Si falta RAM para la NPU, sigue en CPU. `--backend cpu` y `--draft off` desactivan cada parte.
 
-Medidas y límites: [NPU](docs/npu/README.md), [textos largos](docs/npu/long-context.md), [escritura y borrador](docs/npu/writing.md), [expertos en SSD](docs/npu/experts.md).
+Medidas y límites: [NPU](docs/npu/README.md), [textos largos](docs/npu/long-context.md), [escritura y borrador](docs/npu/writing.md), [cabeza rápida](docs/npu/fast-head.md), [expertos en SSD](docs/npu/experts.md).
+
+### Imágenes
+
+```bash
+bin/limellm-npu-exp --model /documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf --image foto.jpg --prompt '¿Qué pone en el cartel?'
+```
+
+Necesita el archivo `mmproj-gemma-4-E2B-it-BF16.gguf` junto al modelo. Uso, medidas y límites en [imágenes con Gemma 4](docs/npu/gemma-images.md).
+
+### Decisiones con SenseNova-Decision-4B
+
+```bash
+bin/limellm-npu-exp --model SenseNova-Decision-4B-Q4_K_M.gguf --decide peticion.json
+```
+
+Segundo modelo admitido, con texto e imágenes (`--mmproj`). No escribe: devuelve la probabilidad de cada opción de una pregunta o la caja de un objeto en una foto. Lee a 160–170 tok/s con NPU y CPU, frente a 15 de llama.cpp en CPU. Ocupa 3,6 GiB de RAM, 4,2 con imágenes. Uso, medidas y límites en [SenseNova-Decision](docs/npu/sensenova.md).
 
 El motor nativo en Rust 0.3, solo CPU, está en la rama `rust-native`.
 
@@ -25,16 +41,16 @@ El resto de esta guía corresponde al paquete 0.1 para CPU. Véanse también la 
 En Ubuntu 22.04 ARM64 o compatible, extraer el paquete en una carpeta nueva. Incluye el ejecutable, los avisos de llama.cpp y las herramientas. Los pesos se descargan por separado. La primera descarga y la compilación desde fuentes requieren Internet. La inferencia funciona sin conexión.
 
 ```bash
-tar -xzf edgecore-0.1.0-linux-arm64.tar.gz
-cd edgecore-0.1.0-linux-arm64
+tar -xzf limellm-0.1.0-linux-arm64.tar.gz
+cd limellm-0.1.0-linux-arm64
 sudo apt-get install -y curl ca-certificates python3 libstdc++6
 bash tools/fetch-model.sh
 MODEL=models/gemma-4-E2B-it-Q4_0.gguf
-./bin/edgecore --model "$MODEL" --ctx 8192 --kv q8_0 --threads 4 \
+./bin/limellm --model "$MODEL" --ctx 8192 --kv q8_0 --threads 4 \
   --prompt 'Responde solo con el nombre de la capital de Colombia.'
 ```
 
-Para operar completamente sin red copiar el GGUF verificado a la placa y usar su ruta con `--model`. La carpeta de modelos puede estar en el NVMe. No se requiere el proyector multimodal. El script valida el SHA-256 de la conversión [ggml-org Q4_0](https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/tree/2a8538c2e2d4687953a86c422c7c623cfd022880). Si una descarga parcial no supera la verificación, apartar el archivo .part antes de reintentar.
+Para operar completamente sin red copiar el GGUF verificado a la placa y usar su ruta con `--model`. La carpeta de modelos puede estar en el NVMe. El proyector multimodal (`mmproj`) solo hace falta para leer imágenes. El script valida el SHA-256 de la conversión [ggml-org Q4_0](https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/tree/2a8538c2e2d4687953a86c422c7c623cfd022880). Si una descarga parcial no supera la verificación, apartar el archivo .part antes de reintentar.
 
 ## Compilar desde el repositorio
 
@@ -43,14 +59,14 @@ sudo apt-get update
 sudo apt-get install -y build-essential cmake ninja-build curl ca-certificates python3 git
 bash tools/fetch-model.sh
 MODEL="$PWD/models/gemma-4-E2B-it-Q4_0.gguf"
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DEDGECORE_TEST_GGUF="$MODEL"
-cmake --build build --target edgecore policy_test -j2
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIMELLM_TEST_GGUF="$MODEL"
+cmake --build build --target limellm policy_test -j2
 ctest --test-dir build --output-on-failure
-./build/edgecore --model "$MODEL" --ctx 8192 --max-new 96 --block 128 \
+./build/limellm --model "$MODEL" --ctx 8192 --max-new 96 --block 128 \
   --threads 4 --kv q8_0 --prompt '¿Por qué se forman las nubes?'
 ```
 
-Se necesita CMake 3.22 o posterior. Sin EDGECORE_TEST_GGUF se omite la prueba de generación. Si ya se dispone de las fuentes de llama.cpp de la revisión indicada en CMakeLists.txt, pasar `-DFETCHCONTENT_SOURCE_DIR_LLAMACPP=/ruta/absoluta/llama.cpp` para compilar sin red. Esta opción confía en la copia local. En equipos de poca RAM, usar `-j1` si el compilador se queda sin memoria.
+Se necesita CMake 3.22 o posterior. Sin LIMELLM_TEST_GGUF se omite la prueba de generación. Si ya se dispone de las fuentes de llama.cpp de la revisión indicada en CMakeLists.txt, pasar `-DFETCHCONTENT_SOURCE_DIR_LLAMACPP=/ruta/absoluta/llama.cpp` para compilar sin red. Esta opción confía en la copia local. En equipos de poca RAM, usar `-j1` si el compilador se queda sin memoria.
 
 Para compilar en Ubuntu x86-64 con destino ARM64, instalar además `g++-aarch64-linux-gnu qemu-user`, añadir `-DCMAKE_TOOLCHAIN_FILE=cmake/aarch64.cmake` en la primera configuración y elegir otro directorio de compilación. CTest usará QEMU con el sysroot ARM64. No usar tiempos de emulación como referencia de velocidad.
 
@@ -59,13 +75,13 @@ Para compilar en Ubuntu x86-64 con destino ARM64, instalar además `g++-aarch64-
 Si el cargador indica que faltan versiones de GLIBC, GLIBCXX o CXXABI, copiar el binario estático ARM64 a la carpeta del paquete y ejecutar desde allí:
 
 ```bash
-install -m 755 edgecore-arm64-static bin/edgecore-static
-./bin/edgecore-static --model models/gemma-4-E2B-it-Q4_0.gguf --prompt 'Hola'
+install -m 755 limellm-arm64-static bin/limellm-static
+./bin/limellm-static --model models/gemma-4-E2B-it-Q4_0.gguf --prompt 'Hola'
 ```
 
-Para los benchmarks usar `--exe ./bin/edgecore-static`. El ejecutable original queda intacto. El enlace estático está pensado para el backend CPU integrado. Los plugins cargados mediante dlopen pueden seguir requiriendo bibliotecas compatibles.
+Para los benchmarks usar `--exe ./bin/limellm-static`. El ejecutable original queda intacto. El enlace estático está pensado para el backend CPU integrado. Los plugins cargados mediante dlopen pueden seguir requiriendo bibliotecas compatibles.
 
-Para reproducir el enlace en un directorio de compilación nuevo, añadir `-DBUILD_SHARED_LIBS=OFF -DCMAKE_EXE_LINKER_FLAGS="-static -pthread"` al comando CMake anterior. Comprobar con `readelf -d build/edgecore` que no haya sección dinámica.
+Para reproducir el enlace en un directorio de compilación nuevo, añadir `-DBUILD_SHARED_LIBS=OFF -DCMAKE_EXE_LINKER_FLAGS="-static -pthread"` al comando CMake anterior. Comprobar con `readelf -d build/limellm` que no haya sección dinámica.
 
 ## Control del motor
 
@@ -73,6 +89,7 @@ Para reproducir el enlace en un directorio de compilación nuevo, añadir `-DBUI
 | --- | --- |
 | `--model` | Un archivo local GGUF de Gemma 4 E2B IT. Cambiar de archivo selecciona la cuantización de los pesos. |
 | `--prompt` o `--file` | Contenido de usuario UTF-8. La segunda opción admite documentos largos sin el límite de argumentos de la shell. |
+| `--image`, `--mmproj`, `--image-tokens` | Imágenes PNG o JPEG, archivo que las interpreta y tokens por imagen (280 por defecto). Ver [imágenes](docs/npu/gemma-images.md). |
 | `--ctx` | Presupuesto de 256 a 131072 tokens, incluidos formato y salida. El backend redondea la reserva física a 256. El motor respeta el límite lógico solicitado. |
 | `--max-new` | Hasta 64 tokens por defecto. Si la suma excede el presupuesto se rechaza la petición completa. |
 | `--block` | Lote de prefill de 1 a 512, por defecto 128. Las posiciones son absolutas y continuas. |
@@ -83,10 +100,10 @@ Para reproducir el enlace en un directorio de compilación nuevo, añadir `-DBUI
 
 ## Medir en la Orange Pi
 
-Desde el paquete usar `EXE=./bin/edgecore`. Desde el repositorio usar `EXE=./build/edgecore`. El script de medición usa Python 3 sin paquetes adicionales.
+Desde el paquete usar `EXE=./bin/limellm`. Desde el repositorio usar `EXE=./build/limellm`. El script de medición usa Python 3 sin paquetes adicionales.
 
 ```bash
-EXE=./bin/edgecore
+EXE=./bin/limellm
 MODEL=models/gemma-4-E2B-it-Q4_0.gguf
 python3 tools/bench.py --exe "$EXE" --model "$MODEL" --repeat 3 \
   --output results/base.jsonl

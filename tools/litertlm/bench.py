@@ -1,10 +1,10 @@
-"""Compara LiteRT-LM con el backend CPU de EdgeCore usando el mismo texto.
+"""Compara LiteRT-LM con el backend CPU de LimeLLM usando el mismo texto.
 
 Solo biblioteca estándar de Python. Pensado para Linux ARM64 (Orange Pi 5):
 usa os.wait4 para leer el pico de RSS de cada proceso hijo.
 
 LiteRT-LM se mide con `litert-lm benchmark`, que informa prefill, decodificación
-y tiempo hasta el primer token. EdgeCore se mide con su propia línea EDGECORE.
+y tiempo hasta el primer token. LimeLLM se mide con su propia línea LIMELLM.
 En ambos lados se registra también el tiempo total del proceso y el pico de memoria.
 """
 import argparse
@@ -106,7 +106,7 @@ def run_litert(args, prompt):
 
 
 def run_ours(args, prompt_path):
-    """Ejecuta EdgeCore con backend CPU y sin borrador, y lee su línea EDGECORE."""
+    """Ejecuta LimeLLM con backend CPU y sin borrador, y lee su línea LIMELLM."""
     cmd = [str(args.our_exe.resolve()), "--model", str(args.our_model.resolve()),
            "--file", str(prompt_path), "--ctx", str(args.ctx), "--kv", "q8_0",
            "--block", "128", "--threads", str(args.threads),
@@ -115,7 +115,7 @@ def run_ours(args, prompt_path):
     done = subprocess.run(cmd, capture_output=True)
     wall = time.monotonic() - start
     log = done.stderr.decode(errors="replace")
-    metrics = [json.loads(line[9:]) for line in log.splitlines() if line.startswith("EDGECORE ")]
+    metrics = [json.loads(line[9:]) for line in log.splitlines() if line.startswith("LIMELLM ")]
     return dict(cmd=cmd, exit_code=done.returncode, wall_s=wall,
                 answer=done.stdout.decode(errors="replace").strip(),
                 metrics=metrics[0] if len(metrics) == 1 else {},
@@ -131,8 +131,8 @@ def main():
                    help="Una opción extra para `litert-lm run`. Repetible. "
                         "Escribir --litert-arg=--opcion=valor")
     p.add_argument("--backend", choices=["cpu", "gpu"], default="cpu")
-    p.add_argument("--our-exe", type=Path, help="Ejecutable edgecore para la referencia CPU")
-    p.add_argument("--our-model", type=Path, help="GGUF de Gemma 4 E2B para EdgeCore")
+    p.add_argument("--our-exe", type=Path, help="Ejecutable limellm para la referencia CPU")
+    p.add_argument("--our-model", type=Path, help="GGUF de Gemma 4 E2B para LimeLLM")
     p.add_argument("--ctx", type=int, default=8192)
     p.add_argument("--chars", type=int, default=2300,
                    help="Longitud aproximada del texto (unos 576 tokens en español)")

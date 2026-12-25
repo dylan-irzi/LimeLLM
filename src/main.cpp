@@ -21,7 +21,7 @@ edge::Options parse(int argc, char **argv) {
     std::set<std::string> seen;
     for (int i = 1; i < argc; ++i) {
         std::string k = argv[i];
-        if (!seen.insert(k).second) throw std::runtime_error("Opción repetida: " + k);
+        if (!seen.insert(k).second && k != "--image") throw std::runtime_error("Opción repetida: " + k);
         if (k == "--big") { o.big = true; continue; }
 #ifdef EDGE_NPU2
         if (k == "--disk") { o.disk = true; continue; }
@@ -35,7 +35,7 @@ edge::Options parse(int argc, char **argv) {
                 throw std::runtime_error("Backend inválido");
             o.backend=v;
         }
-        else if (k == "--npu-mib") o.npu_mib=number(v,24,2048);
+        else if (k == "--npu-mib") o.npu_mib=number(v,24,4096);
 #endif
         else if (k == "--ctx") o.ctx = number(v, 256, 131072);
         else if (k == "--block") { o.block = number(v, 1, 8192); block = true; }
@@ -47,7 +47,12 @@ edge::Options parse(int argc, char **argv) {
         else if (k == "--draft-max") o.draft_max = number(v, 1, 15);
 #ifdef EDGE_NPU2
         else if (k == "--kv-cache") o.cache = v;
+        else if (k == "--head") o.head = v;
 #endif
+        else if (k == "--decide") o.request = v;
+        else if (k == "--image") o.images.push_back(v);
+        else if (k == "--mmproj") o.mmproj = v;
+        else if (k == "--image-tokens") o.image_tokens = number(v, 64, 1600);
         else if (k == "--prompt") o.prompt = v;
         else if (k == "--file") {
             std::ifstream f(v, std::ios::binary);
@@ -66,9 +71,27 @@ edge::Options parse(int argc, char **argv) {
             else throw std::runtime_error("KV no admitida: " + v);
         } else throw std::runtime_error("Opción desconocida: " + k);
     }
+    if (!o.request.empty()) {
+        for (const auto &k : seen)
+            if (k != "--model" && k != "--decide" && k != "--mmproj" && k != "--image-tokens" && k != "--ctx" && k != "--threads" && k != "--big" && k != "--backend" &&
+                k != "--npu-mib" && k != "--reserve-mib")
+                throw std::runtime_error(k + " no se usa con --decide");
+        if (seen.count("--image-tokens") && o.mmproj.empty()) throw std::runtime_error("--image-tokens necesita --mmproj");
+        if (o.model.empty()) throw std::runtime_error("Falta --model");
+        if (!seen.count("--npu-mib")) o.npu_mib = 4096;     // caben todas sus matrices
+        return o;
+    }
+    if (o.images.empty() && (seen.count("--mmproj") || seen.count("--image-tokens"))) throw std::runtime_error("--mmproj y --image-tokens necesitan --image o --decide");
+    if (!o.images.empty() && !o.needle.empty()) throw std::runtime_error("--image no se usa con --needle");
+    if (o.image_tokens && (o.image_tokens < 70 || o.image_tokens > 1120)) throw std::runtime_error("--image-tokens fuera de rango: de 70 a 1120 con --image");
+    if (!o.images.empty() && !seen.count("--prompt") && !seen.count("--file")) {
+        if (o.question.empty()) throw std::runtime_error("Falta el texto que acompaña a la imagen: --prompt, --file o --question");
+        seen.insert("--prompt");                    // con una imagen basta la pregunta
+    }
+    if (o.npu_mib > 2048) throw std::runtime_error("--npu-mib fuera de rango: hasta 2048 al generar");
     if (o.model.empty() || seen.count("--prompt") + seen.count("--file") +
         seen.count("--needle") != 1 || (o.depth >= 0) != !o.needle.empty() ||
-        (o.prompt.empty() && o.needle.empty()) || o.limit >= o.ctx || o.block > o.ctx)
+        (o.prompt.empty() && o.needle.empty() && (o.images.empty() || o.question.empty())) || o.limit >= o.ctx || o.block > o.ctx)
         throw std::runtime_error("Configuración inválida. Consulta --help.");
 #ifdef EDGE_NPU2
     if (!seen.count("--backend") && (o.disk || o.block<32 || o.block%32)) o.backend = "cpu";
@@ -92,14 +115,18 @@ edge::Options parse(int argc, char **argv) {
 
 int main(int argc, char **argv) {
     if (argc == 2 && std::string(argv[1]) == "--help") {
-        std::cout << "edgecore --model E2B.gguf (--prompt TEXTO | --file RUTA | "
+        std::cout << "limellm --model E2B.gguf (--prompt TEXTO | --file RUTA | "
                      "--needle 123456 --depth 0..100)\n"
                      "  [--ctx 8192] [--max-new 64] [--block 128] [--threads 4] "
                      "[--big] [--kv f16|q8_0|q4_0] [--reserve-mib 1024]\n"
-                     "  [--draft auto|off|BORRADOR.gguf] [--draft-max 3]\n";
+                     "  [--draft auto|off|BORRADOR.gguf] [--draft-max 3]\n"
+                     "  [--image FOTO.jpg|.png]... [--mmproj mmproj-gemma-4-E2B-it.gguf] [--image-tokens 280]\n"
+                     "limellm --model SenseNova-Decision.gguf --decide PETICION.json|-\n"
+                     "  [--mmproj mmproj-SenseNova-Decision.gguf] [--image-tokens 1600] [--ctx 8192]\n";
 #ifdef EDGE_RKNN
         std::cout << "  [--backend auto|cpu|hybrid] [--npu-mib 1024]\n"
-                     "  [--question TEXTO] [--kv-cache RUTA] [--disk]\n";
+                     "  [--question TEXTO] [--kv-cache RUTA] [--disk]\n"
+                     "  [--head auto|off|CABEZA.bin]\n";
 #endif
         return 0;
     }
@@ -110,9 +137,9 @@ int main(int argc, char **argv) {
         // Por defecto también en los A76, sin exigirlo.
         else try { edge::bind_big(o.threads); } catch (const std::exception &) {}
 #endif
-        edge::generate(o);
+        o.request.empty() ? edge::generate(o) : edge::decide(o);
     } catch (const std::exception &e) {
-        std::cerr << "edgecore: " << e.what() << '\n';
+        std::cerr << "limellm: " << e.what() << '\n';
         return 1;
     }
 }

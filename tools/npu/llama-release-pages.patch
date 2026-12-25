@@ -9,7 +9,18 @@
  #include <unordered_set>
  
  static const size_t kiB = 1024;
-@@ -1737,6 +1739,18 @@
+@@ -1400,7 +1402,9 @@
+                 if (std::regex_search(tensor_name, pattern)) {
+                     if (overrides->buft == ggml_backend_cpu_buffer_type()) {
+                         // when overriding to a CPU buffer, consider the extra buffer types
+-                        buft = select_weight_buft(hparams, t_meta, scale_meta, op, buft_list_cpu);
++                        // [edgecore] La matriz de salida se queda en el mapeo del GGUF, sin copia reempaquetada.
++                        buft = tn_tensor == LLM_TENSOR_OUTPUT ? overrides->buft
++                                                              : select_weight_buft(hparams, t_meta, scale_meta, op, buft_list_cpu);
+                         if (use_mmap) {
+                             static std::once_flag once;
+                             std::call_once(once, [] {
+@@ -1737,6 +1741,18 @@
      return data;
  }
  
@@ -28,7 +39,7 @@
  bool llama_model_loader::load_all_data(
          struct ggml_context * ctx,
          std::vector<ggml_backend_buffer_t> & bufs,
-@@ -1923,6 +1937,11 @@
+@@ -1923,6 +1939,11 @@
                  mmap_used.second = std::max(mmap_used.second, weight->offs + n_size);
              } else {
                  ggml_backend_tensor_set(cur, data, 0, n_size);

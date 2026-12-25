@@ -1,66 +1,36 @@
 #include "policy.hpp"
 #include "draft.hpp"
+#include "picture.hpp"
 #ifdef EDGE_RKNN
 #include "accelerator.hpp"
 #include <exception>
 #endif
-#include "llama.h"
+#include "runtime.hpp"
 #include "llama-ext.h"
-#include <chrono>
+#include "ggml-backend.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <cstdio>
+#include <future>
 #include <memory>
 #include <string>
 #include <vector>
-#include <sys/mman.h>
 #ifdef EDGE_NPU2
 #include "../backends/disk/stream.hpp"
 void edge_disk_stream(edge::LayerStream *);
 void edge_npu_kv_changed();
+void edge_npu_release();
+#include "../backends/rknn/fast_head.hpp"
+void edge_fast_head(edge::FastHead *);
 #endif
 
 namespace edge {
 namespace {
-using Clock = std::chrono::steady_clock;
 using Tokens = std::vector<llama_token>;
-double ms(Clock::time_point start, Clock::time_point end) {
-    return std::chrono::duration<double, std::milli>(end-start).count();
-}
-
-// Tras la carga los pesos viven en la copia reempaquetada (CPU_REPACK), así que las
-// páginas del mapeo del GGUF solo duplicaban RAM. Son de solo lectura: si algo las
-// necesita, el núcleo las vuelve a leer del archivo.
-void release_mapped_file(const std::string &path) {
-    std::ifstream maps("/proc/self/maps");
-    std::string line;
-    while (std::getline(maps, line)) {
-        const auto tail = line.size() > path.size() ? line.size() - path.size() : 0;
-        if (tail == 0 || line[tail-1] != ' ' || line.compare(tail, path.size(), path) != 0) continue;
-        unsigned long start = 0, end = 0;
-        if (std::sscanf(line.c_str(), "%lx-%lx", &start, &end) == 2)
-            madvise(reinterpret_cast<void *>(start), end - start, MADV_DONTNEED);
-    }
-}
-
-struct Backend {
-    Backend() {
-        llama_log_set([](ggml_log_level level, const char *text, void *) {
-            if (level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR)
-                std::fputs(text, stderr);
-        }, nullptr);
-        llama_backend_init();
-    }
-    ~Backend() { llama_backend_free(); }
-};
 
 void validate(const llama_model *m, int ctx) {
-    auto meta = [m](const char *key) {
-        char buf[80]{};
-        llama_model_meta_val_str(m, key, buf, sizeof buf);
-        return std::string(buf);
-    };
+    auto meta = [m](const char *key) { return edge::meta(m, key); };
     if (meta("general.architecture") != "gemma4" || llama_model_n_layer(m) != 35 ||
         llama_model_n_layer_swa(m) != 28 || llama_model_n_swa(m) != 512 ||
         llama_model_n_head_kv(m) != 1 || llama_model_n_head(m) != 8 ||
@@ -88,18 +58,34 @@ void append(Tokens &a, const Tokens &b) { a.insert(a.end(), b.begin(), b.end());
 // Una sola petición de texto. Separar delimitadores y contenido impide interpretar
 // marcadores escritos por el usuario como instrucciones de control del chat.
 // doc: tokens iniciales que no dependen de la pregunta.
-Tokens prepare(const llama_vocab *v, const Options &o, int &needle_pos, int &doc) {
+// Las filas de las imágenes van en su sitio con los identificadores -2, -3...
+Tokens prepare(const llama_vocab *v, const Options &o, const Pictures *pictures, int &needle_pos, int &doc) {
     const auto bos = llama_vocab_bos(v);
     if (bos == LLAMA_TOKEN_NULL || encode(v, "<|turn>", true).size() != 1 ||
         encode(v, "<turn|>", true).size() != 1)
         throw std::runtime_error("Faltan marcadores de Gemma 4");
     Tokens out{bos};
-    append(out, encode(v, "<|turn>user\n", true));
+    std::string lead;
+    if (!pictures) append(out, encode(v, "<|turn>user\n", true));
+    else {
+        // Como la plantilla del modelo: cada imagen entre dos saltos de línea, y después el texto.
+        if (encode(v, "<|image>", true).size() != 1 || encode(v, "<image|>", true).size() != 1) throw std::runtime_error("El GGUF no tiene los marcadores de imagen de Gemma 4");
+        std::string before = "<|turn>user\n\n\n<|image>";
+        int row = 0;
+        for (const auto &p : pictures->list) {
+            append(out, encode(v, before, true));
+            for (int i = 0; i < p.tokens; ++i) out.push_back(-2 - row++);
+            before = "<image|>\n\n\n\n<|image>";
+        }
+        append(out, encode(v, "<image|>", true));
+        lead = "\n\n";
+    }
     auto tail = encode(v, "<turn|>\n<|turn>model\n", true);
     if (o.depth < 0) {
-        append(out, encode(v, o.prompt));
+        if (!o.prompt.empty()) { append(out, encode(v, lead + o.prompt)); lead = "\n"; }
+        else if (lead.empty()) lead = "\n";
         doc = int(out.size());
-        if (!o.question.empty()) append(out, encode(v, "\n" + o.question));
+        if (!o.question.empty()) append(out, encode(v, lead + o.question));
     } else {
         append(out, encode(v, "Lee el registro y localiza la clave de Faro.\n"));
         const auto record = encode(v, "\nLa clave de Faro es " + o.needle + ".\n");
@@ -127,11 +113,12 @@ Tokens prepare(const llama_vocab *v, const Options &o, int &needle_pos, int &doc
 }
 
 // No hay cambio de ventana global ni reconstrucción de posiciones.
-void evaluate(llama_context *ctx, llama_batch_ext *batch,
+void evaluate(llama_context *ctx, llama_batch_ext *batch, const Pictures *pictures,
               const llama_token *ids, int pos, int count, bool logits, bool all = false) {
     llama_batch_ext_clear(batch);
     for (int i = 0; i < count; ++i) {
-        const int ix = llama_batch_ext_add_token(batch, 0, ids[i]);
+        const int ix = ids[i] < -1 ? llama_batch_ext_add_embd(batch, 0, {pictures->row(-2 - ids[i]), 1, Pictures::kWidth})
+                                   : llama_batch_ext_add_token(batch, 0, ids[i]);
         const llama_pos absolute = pos+i;
         if (ix < 0 || !llama_batch_ext_set_pos(batch, ix, &absolute) ||
             (all && !llama_batch_ext_set_output_logits(batch, ix, true)))
@@ -165,16 +152,51 @@ void generate(const Options &asked) {
     const auto available = llama_get_memory_available();
     const auto weights = std::filesystem::file_size(o.model);
     if (o.backend == "auto") try { check_memory(available, weights, o); } catch (const std::exception &) {
-        std::fputs("edgecore: sin RAM para la NPU, sigue en CPU\n", stderr);
+        std::fputs("limellm: sin RAM para la NPU, sigue en CPU\n", stderr);
         o.backend = "cpu";
     }
     check_memory(available, weights, o);
+
+    // Las imágenes se leen mientras se carga el modelo de texto, salvo que falte RAM para ambos. Con
+    // una KV guardada quizá no haga falta leerlas.
+    std::unique_ptr<Pictures> pictures;
+    std::future<void> looking;
+    double image_wait = 0;
+    const auto look = [&] { const auto t = Clock::now(); looking.get(); image_wait = ms(t, Clock::now()); };
+    if (!o.images.empty()) {
+        pictures = std::make_unique<Pictures>(o);
+        const bool later = !o.cache.empty() && std::filesystem::exists(o.cache);
+        const auto reserve = o.reserve_mib * MiB, both = weights + kv_bytes(o.ctx, o.block, o.kv) + reserve + 600 * MiB;
+        looking = std::async(later ? std::launch::deferred : std::launch::async, [&, room = available ? std::max(available, reserve + 1) - reserve : 0] { pictures->read(room); });
+        if (!later && available && available < both) look();
+    }
 
     auto mp = llama_model_default_params();
     mp.n_gpu_layers = 0;
     mp.load_mode = LLAMA_LOAD_MODE_MMAP;
     mp.lazy_mode = LLAMA_LAZY_MODE_ON;
     if (o.disk) mp.use_extra_bufts = false;     // sin copia reempaquetada en RAM
+#ifdef EDGE_NPU2
+    // Con la cabeza rápida sobra la copia reempaquetada de la matriz de salida (408 MiB):
+    // las filas de los candidatos se leen del mapeo del GGUF.
+    struct Unhead { ~Unhead() { edge_fast_head(nullptr); } };
+    std::unique_ptr<FastHead> head;
+    if (const auto file = find_head(o); !file.empty()) {
+        try {
+            head = std::make_unique<FastHead>(file);
+            if (head->model_bytes() != weights) throw std::runtime_error("La cabeza rápida no corresponde a este GGUF");
+            if (const char *v = std::getenv("EDGE_HEAD_Z")) head->z = std::atof(v);    // diagnóstico
+            edge_fast_head(head.get());
+        } catch (const std::exception &e) {
+            head.reset();
+            if (o.head != "auto") throw;
+            std::cerr << "limellm: " << e.what() << ". Sigue con la matriz completa.\n";
+        }
+    }
+    Unhead unhead;
+    const llama_model_tensor_buft_override plain[] = {{"^token_embd\\.weight$", ggml_backend_cpu_buffer_type()}, {nullptr, nullptr}};
+    if (head) mp.tensor_buft_overrides = plain;
+#endif
     std::unique_ptr<llama_model, decltype(&llama_model_free)> model(
         llama_model_load_from_file(o.model.c_str(), mp), llama_model_free);
     if (!model) throw std::runtime_error("No se pudo cargar el GGUF");
@@ -182,13 +204,14 @@ void generate(const Options &asked) {
     validate(model.get(), o.ctx);
     const auto *vocab = llama_model_get_vocab(model.get());
     int needle_pos = -1, doc = 0;
-    auto ids = prepare(vocab, o, needle_pos, doc);
+    auto ids = prepare(vocab, o, pictures.get(), needle_pos, doc);
     // KV del documento en disco. La primera cifra identifica el modelo.
     int cached = 0;
     double load_ms = 0, save_ms = 0;
     Tokens stored;
     if (!o.cache.empty()) {
         stored.push_back(llama_token(std::filesystem::file_size(o.model) % 0x7fffffff));
+        if (pictures) for (const auto &p : pictures->list) for (int i = 0; i < 64; i += 31) stored.push_back(llama_token(p.mark >> i & 0x7fffffff));
         stored.insert(stored.end(), ids.begin(), ids.begin()+doc);
         std::ifstream f(o.cache, std::ios::binary);
         uint32_t head[3]{};
@@ -196,6 +219,7 @@ void generate(const Options &asked) {
         if (f.read(reinterpret_cast<char*>(head), sizeof head) && head[2] == stored.size() &&
             f.read(reinterpret_cast<char*>(had.data()), had.size()*sizeof(llama_token)) && had == stored) cached = doc;
     }
+    if (looking.valid() && !cached) look();         // antes de que el texto ocupe la NPU
 #ifdef EDGE_RKNN
     const bool automatic = o.backend=="auto";
     const bool enabled = o.backend!="cpu" && ids.size()-cached>=size_t(o.block)*(automatic?4:1);
@@ -231,7 +255,7 @@ void generate(const Options &asked) {
         try { draft = std::make_unique<Draft>(o.draft, ctx.get(), cp); }
         catch (const std::exception &e) {
             if (asked.draft != "auto") throw;
-            std::cerr << "edgecore: " << e.what() << ". Sigue sin borrador.\n";
+            std::cerr << "limellm: " << e.what() << ". Sigue sin borrador.\n";
         }
         const char *v = std::getenv("EDGE_DRAFT_SURE");
         if (draft && v) draft->sure = std::atof(v);
@@ -251,17 +275,18 @@ void generate(const Options &asked) {
     struct Input {
         llama_context *ctx;
         llama_batch_ext *batch;
+        const Pictures *pictures;
         const Tokens &ids;
         std::exception_ptr error;
         int base;
-    } input{ctx.get(),batch.get(),ids,{},cached};
+    } input{ctx.get(),batch.get(),pictures.get(),ids,{},cached};
     auto prefill = [&](int to) {
       const int total = to-input.base;
       int done=edge_prefill(&input,total,o.block,[](void *data,int at,int n){
         auto &in=*static_cast<Input*>(data);
         at+=in.base;
         try {
-            evaluate(in.ctx,in.batch,in.ids.data()+at,at,n,at+n==int(in.ids.size()));
+            evaluate(in.ctx,in.batch,in.pictures,in.ids.data()+at,at,n,at+n==int(in.ids.size()));
             return true;
         } catch(...) {
             in.error=std::current_exception();
@@ -288,12 +313,15 @@ void generate(const Options &asked) {
     int pos = 0;
     while (pos < int(ids.size())) {
         int n = std::min(o.block, int(ids.size())-pos);
-        evaluate(ctx.get(), batch.get(), ids.data()+pos, pos, n, pos+n == int(ids.size()));
+        evaluate(ctx.get(), batch.get(), pictures.get(), ids.data()+pos, pos, n, pos+n == int(ids.size()));
         pos += n;
     }
 #endif
     llama_synchronize(ctx.get());
     const auto prefetched = Clock::now();
+#ifdef EDGE_NPU2
+    edge_npu_release();     // genera la CPU: la copia de los pesos en la NPU (unos 620 MiB) ya no hace falta
+#endif
     auto first = prefetched, last = prefetched;
     int emitted = 0;
     bool eog = false;
@@ -314,7 +342,10 @@ void generate(const Options &asked) {
         step.assign(1, id);
         if (draft) draft->propose(id, pos, std::min(o.draft_max, o.limit-emitted-1), step);
         const int n = int(step.size())-1;
-        evaluate(ctx.get(), batch.get(), step.data(), pos, n+1, true, true);
+#ifdef EDGE_NPU2
+        if (head) head->expect.assign(step.begin()+1, step.end());
+#endif
+        evaluate(ctx.get(), batch.get(), nullptr, step.data(), pos, n+1, true, true);
         int good = 0;
         for (;; ++good) {
             id = pick(ctx.get(), good);
@@ -338,7 +369,7 @@ void generate(const Options &asked) {
     }
     const auto pre = ms(ready, prefetched);
     const auto gen = ms(first, last);
-    std::cerr << "\nEDGECORE {";
+    std::cerr << "\nLIMELLM {";
 #ifdef EDGE_RKNN
     const auto s=accel.stats();
     std::cerr << "\"backend\":\"" << (s.used ? "hybrid" : "cpu")
@@ -353,6 +384,10 @@ void generate(const Options &asked) {
     if (draft) std::cerr << "\"draft_max\":" << o.draft_max << ",\"draft_steps\":" << draft->steps
                          << ",\"draft_proposed\":" << draft->proposed << ",\"draft_accepted\":" << draft->accepted
                          << ",\"draft_ms\":" << draft->ms << ",";
+    if (pictures) std::cerr << "\"images\":" << pictures->list.size() << ",\"image_tokens\":" << pictures->tokens
+                            << ",\"image_open_ms\":" << pictures->open_ms << ",\"image_load_ms\":" << pictures->load_ms
+                            << ",\"image_read_ms\":" << pictures->read_ms << ",\"image_wait_ms\":" << image_wait
+                            << ",\"image_npu_jobs\":" << pictures->npu_jobs << ",\"image_npu_failed\":" << pictures->npu_failed << ",";
     std::cerr << "\"llama_rev\":\"" << LLAMA_REV
               << "\",\"ctx\":" << o.ctx << ",\"allocated_ctx\":" << llama_n_ctx_seq(ctx.get())
               << ",\"block\":" << o.block << ",\"threads\":" << o.threads
@@ -368,6 +403,9 @@ void generate(const Options &asked) {
               << ",\"available_before_bytes\":" << available
               << ",\"cached_tokens\":" << cached << ",\"kv_load_ms\":" << load_ms << ",\"kv_save_ms\":" << save_ms
 #ifdef EDGE_NPU2
+              << ",\"rss_kib\":" << LayerStream::rss_kib()
+              << (head ? ",\"head_passes\":" + std::to_string(head->passes) + ",\"head_fallbacks\":" + std::to_string(head->fallbacks) +
+                         ",\"head_refined\":" + std::to_string(head->refined) : "")
               << (stream ? ",\"disk_bytes\":" + std::to_string(stream->bytes) + ",\"disk_wait_ms\":" + std::to_string(stream->wait_us/1000) +
                            ",\"disk_swaps\":" + std::to_string(stream->swaps) + ",\"disk_rss_kib\":" + std::to_string(stream->peak_kib) : "")
 #endif

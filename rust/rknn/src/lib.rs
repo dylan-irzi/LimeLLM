@@ -1,7 +1,7 @@
 //! Decisiones del backend RKNN. No toca memoria del modelo ni del driver.
 //!
 //! El ejecutable experimental enlaza esta biblioteca en lugar de
-//! `edgecore-runtime`. Por eso `edge_prefill` mantiene aquí el mismo contrato.
+//! `limellm-runtime`. Por eso `edge_prefill` mantiene aquí el mismo contrato.
 use std::ffi::c_void;
 
 type Eval = extern "C" fn(*mut c_void, i32, i32) -> bool;

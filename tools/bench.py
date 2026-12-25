@@ -62,7 +62,7 @@ def run(cmd):
         err.seek(0)
         answer = out.read().decode(errors="replace").strip()
         log = err.read().decode(errors="replace")
-    metrics = [json.loads(line[9:]) for line in log.splitlines() if line.startswith("EDGECORE ")]
+    metrics = [json.loads(line[9:]) for line in log.splitlines() if line.startswith("LIMELLM ")]
     ok = proc.returncode == 0 and len(metrics) == 1
     return dict(exit_code=proc.returncode, elapsed_s=time.monotonic() - start,
                 peak_c=temps or None, npu_peak_percent=npu or None,
@@ -72,7 +72,7 @@ def run(cmd):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--exe", type=Path, default=Path("build/edgecore"))
+    p.add_argument("--exe", type=Path, default=Path("build/limellm"))
     p.add_argument("--model", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--contexts", nargs="+", type=int, default=[8192])

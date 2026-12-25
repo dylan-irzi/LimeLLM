@@ -42,7 +42,7 @@ Fidelidad: comparado token a token, el texto corto (4 casos) coincide y las vent
 
 RAM: 0,11 GiB más. Archivo: 85,2 MB.
 
-Uso: está activo por defecto en `edgecore-npu-exp`. Con `--model` y `--prompt` el motor usa `--backend auto`, los A76 si puede aislarlos y el borrador si encuentra `gemma-4-E2B-it-assistant-q8_0.gguf` junto al modelo, junto al ejecutable o en la carpeta superior. `--draft off` lo desactiva. Si falta RAM para la NPU sigue en CPU, y si el borrador automático no carga sigue sin él. Con `--disk` no se usa.
+Uso: está activo por defecto en `limellm-npu-exp`. Con `--model` y `--prompt` el motor usa `--backend auto`, los A76 si puede aislarlos y el borrador si encuentra `gemma-4-E2B-it-assistant-q8_0.gguf` junto al modelo, junto al ejecutable o en la carpeta superior. `--draft off` lo desactiva. Si falta RAM para la NPU sigue en CPU, y si el borrador automático no carga sigue sin él. Con `--disk` no se usa.
 
 Detalles:
 

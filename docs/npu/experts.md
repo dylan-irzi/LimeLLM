@@ -34,7 +34,7 @@ Los aciertos son la media publicada por [SeqMoE](https://arxiv.org/pdf/2609.1297
 ## Quién ejecuta las capas compartidas
 
 - `librkllmrt`: ni el README ni el CHANGELOG (hasta 2.0.0) de [rknn-llm](https://github.com/airockchip/rknn-llm) documentan modelos con expertos, ejecutar solo algunas capas o aportar pesos desde fuera. No se revisó `rkllm.h`.
-- Biblioteca propia: la atención larga y las proyecciones de EdgeCore ya usan la NPU por MatMul, y sirven de base.
+- Biblioteca propia: la atención larga y las proyecciones de LimeLLM ya usan la NPU por MatMul, y sirven de base.
 - llama.cpp: `--moe-cache-mib` guarda expertos en la memoria de una GPU, no lee de disco. En CPU la caché sería la de páginas de `mmap`.
 
 ## Conclusión

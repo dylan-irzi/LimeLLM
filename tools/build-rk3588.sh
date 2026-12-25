@@ -13,7 +13,7 @@ for header in rknn_api.h rknn_matmul_api.h; do
 done
 if [[ -z ${EDGE_RUST:-} ]]; then
   cargo build --release --locked --offline --manifest-path rust/Cargo.toml
-  export EDGE_RUST=rust/target/release/libedgecore_runtime.a
+  export EDGE_RUST=rust/target/release/liblimellm_runtime.a
 fi
 test -r "$EDGE_RUST"
 if [[ ! -f "$LLAMA_DIR/CMakeLists.txt" ]]; then

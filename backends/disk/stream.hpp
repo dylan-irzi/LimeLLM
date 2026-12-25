@@ -39,11 +39,6 @@ class LayerStream {
     bool quit = false;
     std::map<int, int> follow;
 
-    static long rss_kib() {
-        long pages = 0, all = 0;
-        if (FILE *f = std::fopen("/proc/self/statm", "r")) { if (std::fscanf(f, "%ld %ld", &all, &pages) != 2) pages = 0; std::fclose(f); }
-        return pages * (sysconf(_SC_PAGESIZE) / 1024);
-    }
     void release(int layer) {
         const uint64_t page = sysconf(_SC_PAGESIZE);
         for (auto r : ranges[layer]) {
@@ -68,6 +63,12 @@ public:
     std::atomic<uint64_t> bytes{0};
     uint64_t wait_us = 0, swaps = 0;
     long peak_kib = 0;
+
+    static long rss_kib() {
+        long pages = 0, all = 0;
+        if (FILE *f = std::fopen("/proc/self/statm", "r")) { if (std::fscanf(f, "%ld %ld", &all, &pages) != 2) pages = 0; std::fclose(f); }
+        return pages * (sysconf(_SC_PAGESIZE) / 1024);
+    }
 
     explicit LayerStream(const std::string &file) {
         std::unique_ptr<gguf_context, decltype(&gguf_free)> meta(gguf_init_from_file(file.c_str(), {true, nullptr}), gguf_free);

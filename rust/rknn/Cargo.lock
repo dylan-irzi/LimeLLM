@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "edgecore-npu"
+name = "limellm-npu"
 version = "0.1.0"

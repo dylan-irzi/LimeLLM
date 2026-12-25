@@ -20,6 +20,7 @@
 #include "accelerator.hpp"
 #include "../disk/stream.hpp"
 #include "draft_head.hpp"
+#include "fast_head.hpp"
 #include "npu_attention.hpp"
 #include "ggml-backend.h"
 #include "ggml-cpu-impl.h"
@@ -34,6 +35,7 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <sched.h>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -139,11 +141,47 @@ struct State {
     NpuStats stats{};
     std::unique_ptr<NpuAttention> attention;
     int64_t attention_from = -1;    // -1: decide Rust
-    ~State() {
-        attention.reset();
-        for (auto &u : units) for (int i = 0; i < kCores; ++i)
-            if (u->b[i]) rknn_destroy_mem(u->owner[i], u->b[i]);
+    std::map<int, NpuAttention::Times> attention_times;     // tras release()
+    std::thread freeing;
+    // Devuelve toda la memoria de la NPU. Las estadísticas se conservan y todo sigue en CPU.
+    // El driver tarda unos 330 ms: se hace en otro hilo y fuera de los núcleos que generan.
+    // Con enabled a false y attention vacío, el grafo ya no toca nada de lo que se libera.
+    void release() {
+        if (freeing.joinable()) return;
+        enabled = false;
+        std::shared_ptr<NpuAttention> old = std::move(attention);
+        if (old) {
+            stats.bytes += old->memory();
+            attention_times = std::move(old->times);
+        }
+        freeing = std::thread([this, old = std::move(old)]() mutable {
+            cpu_set_t mine, rest;
+            CPU_ZERO(&rest);
+            if (!sched_getaffinity(0, sizeof mine, &mine)) {
+                for (int i = 0; i < int(sysconf(_SC_NPROCESSORS_CONF)); ++i) if (!CPU_ISSET(i, &mine)) CPU_SET(i, &rest);
+                if (CPU_COUNT(&rest)) sched_setaffinity(0, sizeof rest, &rest);
+            }
+            old.reset();
+            free_memory();
+        });
+    }
+    void free_memory() {
+        for (auto &u : units) {
+            for (int i = 0; i < kCores; ++i) if (u->b[i]) {
+                rknn_destroy_mem(u->owner[i], u->b[i]);
+                u->b[i] = nullptr;
+            }
+            u->ready = false;
+            u->pending = 0;
+            u->shape = nullptr;
+            u->result = nullptr;
+        }
         shapes.clear();
+    }
+    ~State() {
+        if (freeing.joinable()) freeing.join();
+        attention.reset();
+        free_memory();
         if (fd >= 0) close(fd);
     }
 };
@@ -499,6 +537,53 @@ bool compute_draft_head(ggml_compute_params *p, ggml_tensor *op) {
     return true;
 }
 
+// Matriz de salida del modelo grande: criba reducida y valor exacto de los candidatos.
+edge::FastHead *fast_head = nullptr;
+bool compute_fast_head(ggml_compute_params *p, ggml_tensor *op) {
+    if (!fast_head || op->op != GGML_OP_MUL_MAT) return false;
+    const auto *w = op->src[0], *x = op->src[1];
+    auto &h = *fast_head;
+    if (w->ne[0] != h.width() || w->ne[1] != h.tokens() || w->type != GGML_TYPE_Q8_0 || !ggml_is_matrix(w) ||
+        std::strcmp(w->name, "token_embd.weight") || x->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32 ||
+        !ggml_is_matrix(x) || x->nb[0] != 4 || !ggml_is_contiguous(op)) return false;
+    static bool checked = false, valid = false;     // los escribe el hilo 0 entre barreras
+    const auto *weights = static_cast<const uint8_t *>(w->data);
+    ggml_barrier(p->threadpool);
+    if (p->ith == 0) {
+        if (!checked) {
+            valid = h.matches(weights, w->nb[1]);
+            checked = true;
+            if (!valid) std::fprintf(stderr, "limellm: la cabeza rápida es de otro modelo, se usa la matriz completa\n");
+        }
+    }
+    ggml_barrier(p->threadpool);
+    if (!valid) return false;
+    auto *out = static_cast<float *>(op->data);
+    const int64_t all = ggml_nelements(op);
+    std::fill(out + all * p->ith / p->nth, out + all * (p->ith + 1) / p->nth, -std::numeric_limits<float>::infinity());
+    static bool sure = false, stop = false;
+    for (int r = 0; r < x->ne[1]; ++r) {
+        auto *row = out + r * op->ne[0];
+        if (p->ith == 0) h.begin(reinterpret_cast<const float *>(static_cast<const char *>(x->data) + r * x->nb[1]), p->nth);
+        ggml_barrier(p->threadpool);
+        h.turn(p->ith, p->nth);
+        ggml_barrier(p->threadpool);
+        if (p->ith == 0) h.tables();
+        ggml_barrier(p->threadpool);
+        h.scan(p->ith, p->nth);
+        ggml_barrier(p->threadpool);
+        if (p->ith == 0) sure = h.merge(weights, w->nb[1]);
+        ggml_barrier(p->threadpool);
+        if (!sure) return false;        // sin garantía: matriz completa
+        h.refine(weights, w->nb[1], p->ith, p->nth, row);
+        ggml_barrier(p->threadpool);
+        if (p->ith == 0) stop = h.rejects(r, row);
+        ggml_barrier(p->threadpool);
+        if (stop) break;
+    }
+    return true;
+}
+
 // La copia INT8 de la KV debe saber qué filas cambian.
 void track_kv(const ggml_tensor *op) {
     const auto *rows = op->src[1];
@@ -673,10 +758,13 @@ void warn_clock() {
 static edge::LayerStream *stream = nullptr;
 void edge_disk_stream(edge::LayerStream *s) { stream = s; }
 void edge_draft_head(edge::DraftHead *h) { draft_head = h; }
+void edge_fast_head(edge::FastHead *h) { fast_head = h; }
 // Para medir calidad en un mismo proceso con y sin NPU.
-void edge_npu_enable(bool on) { if (state) state->enabled = on; }
+void edge_npu_enable(bool on) { if (state) state->enabled = on && !state->freeing.joinable(); }
 // Llamar si la KV cambia sin pasar por el grafo.
 void edge_npu_kv_changed() { if (state && state->attention) state->attention->forget(); }
+// Tras el prefill la NPU ya no interviene. Llamar sin ningún grafo en ejecución.
+void edge_npu_release() { if (state) state->release(); }
 
 Accelerator::Accelerator(const std::string &file, int block, uint64_t budget, bool automatic) {
     profiling = flag("EDGE_NPU_PROFILE", false);
@@ -748,7 +836,7 @@ Accelerator::~Accelerator() {
                          (unsigned long long)p.second.run, (unsigned long long)p.second.dequant);
             sep = ",";
         }
-        if (state->attention) for (auto &t : state->attention->times)
+        for (auto &t : state->attention ? state->attention->times : state->attention_times)
             std::fprintf(stderr, ",\"attention_%d\":{\"ops\":%llu,\"tiles\":%llu,\"total_us\":%llu,\"refresh_us\":%llu,\"score_lane_us\":%llu,\"softmax_lane_us\":%llu,\"value_lane_us\":%llu,\"join_lane_us\":%llu}",
                          t.first, (unsigned long long)t.second.ops, (unsigned long long)t.second.tiles, (unsigned long long)t.second.total,
                          (unsigned long long)t.second.refresh, (unsigned long long)t.second.score, (unsigned long long)t.second.softmax,
@@ -774,6 +862,6 @@ extern "C" bool __wrap_ggml_cpu_extra_compute_forward(ggml_compute_params *p, gg
         if (stream) stream->node(op);
     }
     if (auto *w = find(op)) return compute(p, op, *w);
-    if (compute_draft_head(p, op)) return true;
+    if (compute_draft_head(p, op) || compute_fast_head(p, op)) return true;
     return compute_bf16(p, op) || compute_tanh(p, op) || compute_attention(p, op) || __real_ggml_cpu_extra_compute_forward(p, op);
 }

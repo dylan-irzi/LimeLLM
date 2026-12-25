@@ -11,6 +11,6 @@ rust/target/
 /rk232/
 /llama-source.tar.gz
 /bin/
-/libedgecore_runtime.a
+/liblimellm_runtime.a
 rust/rknn/target/
 /target/

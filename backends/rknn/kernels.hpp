@@ -204,11 +204,21 @@ inline void tanh_f32(const float *x, float *y, size_t n) {
     for (; i < n; ++i) y[i] = std::tanh(x[i]);
 }
 
-// 32 filas F32 a B nativo. Para pesos que no son Q4_0 (proyección PLE en BF16).
+// 32 filas F32 a B nativo. Para pesos que no son Q4_0 (PLE en BF16, Q4_K y Q6_K).
 inline void pack_f32_group(const float *rows, size_t stride, int k0, int k,
                            const float *scale, int8_t *dst) {
     for (int n = 0; n < kB; ++n) {
         const float *src = rows + n * stride + k0, inv = 1.f / scale[n];
+#if defined(__aarch64__)
+        for (int i = 0; i < k; i += 16) {
+            int32x4_t q[4];
+            for (int j = 0; j < 4; ++j) q[j] = vcvtnq_s32_f32(vmulq_n_f32(vld1q_f32(src + i + 4 * j), inv));
+            vst1q_s8(dst + size_t(i / 32) * kB * 32 + n * 32 + i % 32, vcombine_s8(
+                vqmovn_s16(vcombine_s16(vqmovn_s32(q[0]), vqmovn_s32(q[1]))),
+                vqmovn_s16(vcombine_s16(vqmovn_s32(q[2]), vqmovn_s32(q[3])))));
+        }
+        continue;
+#endif
         for (int i = 0; i < k; ++i)
             dst[size_t(i / 32) * kB * 32 + n * 32 + i % 32] =
                 int8_t(std::clamp(int(std::lrintf(src[i] * inv)), -127, 127));

@@ -158,7 +158,7 @@ def resident_by_category(infos, data_start, present):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--exe", type=Path, required=True)
-    p.add_argument("--model", type=Path, required=True, help="GGUF usado por EdgeCore")
+    p.add_argument("--model", type=Path, required=True, help="GGUF usado por LimeLLM")
     p.add_argument("--file", type=Path, required=True, help="Texto de entrada")
     p.add_argument("--ctx", type=int, default=8192)
     p.add_argument("--max-new", type=int, default=64)

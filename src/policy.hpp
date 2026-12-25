@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace edge {
 enum class KV { f16, q8, q4 };
@@ -17,9 +18,14 @@ struct Options {
     std::string model, prompt, needle;
     std::string question;       // pregunta sobre --file o --needle
     std::string cache;          // KV del documento en disco
+    std::string request;        // petición JSON para SenseNova-Decision, o "-" para una por línea
+    std::string mmproj;         // codificador de imágenes, o vacío
+    std::vector<std::string> images;                // archivos que lee Gemma antes del texto
     std::string draft="auto";   // borrador para generación especulativa: ruta, auto u off
+    std::string head="auto";    // cabeza rápida: ruta, auto u off
     int draft_max = 3;          // 3 y el token pendiente llenan el núcleo de 4 filas
     int ctx = 8192, block = 128, threads = 4, limit = 64, reserve_mib = 1024;
+    int image_tokens = 0;       // máximo por imagen, o 0 para el habitual de cada modelo
     int depth = -1;
     bool big = false;
     bool disk = false;          // pesos en disco, capa a capa
@@ -55,6 +61,11 @@ inline void check_memory(uint64_t available, uint64_t weights, const Options &o)
 void bind_big(int threads);
 // Ruta del borrador, o vacío. auto busca junto al modelo y al ejecutable.
 std::string find_draft(const Options &o);
+// Ruta de la cabeza rápida, o vacío. Mismo criterio.
+std::string find_head(const Options &o);
+// Ruta del codificador de imágenes de Gemma, o vacío. Sin --mmproj lo busca junto al modelo.
+std::string find_mmproj(const Options &o);
 long peak_kib();
 void generate(const Options &);
+void decide(const Options &);
 } // namespace edge

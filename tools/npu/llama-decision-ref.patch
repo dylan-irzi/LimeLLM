@@ -1,0 +1,12 @@
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -2029,7 +2029,8 @@
+         post_arch_tensors(ml);
+     }
+ 
+-    ml.done_getting_tensors();
++    // SenseNova-Decision: las cabezas decision.* (cajas y tiempos de vídeo) no se usan con texto
++    ml.done_getting_tensors(gguf_find_key(ml.metadata, (ml.get_arch_name() + ".decision.type").c_str()) >= 0);
+ 
+     if (per_layer_tok_embd && ml.lazy.has(per_layer_tok_embd)) {
+         LLAMA_LOG_INFO("%s: enabling prefetch for '%s'\n", __func__, per_layer_tok_embd->name);

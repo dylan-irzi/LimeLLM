@@ -12,16 +12,37 @@ long peak_kib() {
     return usage.ru_maxrss;
 }
 
-std::string find_draft(const Options &o) {
-    if (o.draft == "off") return {};
-    if (o.draft != "auto") return o.draft;
-    if (o.disk || o.draft_max >= o.block) return {};
+static std::string beside(const Options &o, const char *name) {
     namespace fs = std::filesystem;
     std::error_code e;
     const auto exe = fs::read_symlink("/proc/self/exe", e).parent_path();
     for (const auto &dir : {fs::path(o.model).parent_path(), exe, exe.parent_path()}) {
-        const auto file = dir / "gemma-4-E2B-it-assistant-q8_0.gguf";
+        const auto file = dir / name;
         if (fs::is_regular_file(file, e)) return file.string();
+    }
+    return {};
+}
+
+std::string find_draft(const Options &o) {
+    if (o.draft == "off") return {};
+    if (o.draft != "auto") return o.draft;
+    if (o.disk || o.draft_max >= o.block) return {};
+    return beside(o, "gemma-4-E2B-it-assistant-q8_0.gguf");
+}
+
+std::string find_head(const Options &o) {
+    if (o.head == "off") return {};
+    if (o.head != "auto") return o.head;
+    return o.disk ? std::string() : beside(o, "gemma-4-E2B-it-head.bin");
+}
+
+std::string find_mmproj(const Options &o) {
+    if (!o.mmproj.empty()) return o.mmproj;
+    std::error_code e;
+    auto dir = std::filesystem::path(o.model).parent_path();
+    for (const auto &f : std::filesystem::directory_iterator(dir.empty() ? "." : dir, e)) {
+        const auto name = f.path().filename().string();
+        if (!name.rfind("mmproj", 0) && name.find("gemma-4-E2B") != name.npos && f.path().extension() == ".gguf") return f.path().string();
     }
     return {};
 }

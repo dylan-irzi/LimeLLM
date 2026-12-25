@@ -1,5 +1,7 @@
 # Backend NPU INT8
 
+Esta página trata de Gemma 4 con texto. Las imágenes tienen [su página](gemma-images.md). El otro modelo que usa la NPU tiene la suya: [SenseNova-Decision](sensenova.md).
+
 Estado a 22 de diciembre de 2026: **medido en la Orange Pi 5** (RK3588S, 8 GB, kernel del sistema sin cambios, driver RKNPU 0.9.2, runtime 2.3.2, disipación pasiva). La NPU acelera el prefill. En generación gana la CPU. Datos en bruto en [results](results).
 
 ## Resultado

@@ -9,6 +9,6 @@ board=${BOARD:-root@192.168.4.38}
 key=${KEY:-$HOME/.ssh/edgecore_npu}
 dest=/documents/edgecore/experimental/npu
 (cd rust/rknn && cargo test --offline -q && cargo build --release --offline --target aarch64-unknown-linux-gnu)
-tar czf - src backends tests/npu benchmarks/npu tools/npu tools/bench.py \
-  -C rust/rknn/target/aarch64-unknown-linux-gnu/release libedgecore_npu.a |
+tar czf - src backends tests/npu tests/qwen35 tests/gemma4 benchmarks/npu tools/npu tools/bench.py \
+  -C rust/rknn/target/aarch64-unknown-linux-gnu/release liblimellm_npu.a |
   ssh -i "$key" -o BatchMode=yes "$board" "mkdir -p $dest && tar xzf - -C $dest && bash $dest/tools/npu/board-build.sh"

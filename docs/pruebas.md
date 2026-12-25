@@ -1,4 +1,4 @@
-# Verificación de EdgeCore 0.1
+# Verificación de LimeLLM 0.1
 
 Pruebas de integración del 22 de diciembre de 2026. El entorno es Ubuntu 22.04.5 en WSL2 x86-64 con el kernel 6.6.87.2-microsoft-standard-WSL2. La compilación cruzada utiliza GCC 11.4 y ARMv8-A. La nativa utiliza GGML_NATIVE=ON. Ambas son Release con cuatro hilos de inferencia. **No hay resultados de una Orange Pi física.** En el host no se obtuvieron datos de temperatura.
 
