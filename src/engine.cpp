@@ -12,7 +12,9 @@
 #include <iostream>
 #include <cstdio>
 #include <memory>
+#include <string>
 #include <vector>
+#include <sys/mman.h>
 #ifdef EDGE_NPU2
 #include "../backends/disk/stream.hpp"
 void edge_disk_stream(edge::LayerStream *);
@@ -25,6 +27,21 @@ using Clock = std::chrono::steady_clock;
 using Tokens = std::vector<llama_token>;
 double ms(Clock::time_point start, Clock::time_point end) {
     return std::chrono::duration<double, std::milli>(end-start).count();
+}
+
+// Tras la carga los pesos viven en la copia reempaquetada (CPU_REPACK), así que las
+// páginas del mapeo del GGUF solo duplicaban RAM. Son de solo lectura: si algo las
+// necesita, el núcleo las vuelve a leer del archivo.
+void release_mapped_file(const std::string &path) {
+    std::ifstream maps("/proc/self/maps");
+    std::string line;
+    while (std::getline(maps, line)) {
+        const auto tail = line.size() > path.size() ? line.size() - path.size() : 0;
+        if (tail == 0 || line[tail-1] != ' ' || line.compare(tail, path.size(), path) != 0) continue;
+        unsigned long start = 0, end = 0;
+        if (std::sscanf(line.c_str(), "%lx-%lx", &start, &end) == 2)
+            madvise(reinterpret_cast<void *>(start), end - start, MADV_DONTNEED);
+    }
 }
 
 struct Backend {
@@ -161,6 +178,7 @@ void generate(const Options &asked) {
     std::unique_ptr<llama_model, decltype(&llama_model_free)> model(
         llama_model_load_from_file(o.model.c_str(), mp), llama_model_free);
     if (!model) throw std::runtime_error("No se pudo cargar el GGUF");
+    if (!o.disk) release_mapped_file(o.model);   // con --disk las páginas son la fuente de la lectura por capas
     validate(model.get(), o.ctx);
     const auto *vocab = llama_model_get_vocab(model.get());
     int needle_pos = -1, doc = 0;

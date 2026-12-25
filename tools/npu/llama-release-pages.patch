@@ -1,0 +1,42 @@
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -13,6 +13,8 @@
+ #include <cstring>
+ #include <future>
+ #include <regex>
++#include <sys/mman.h>
++#include <unistd.h>
+ #include <unordered_set>
+ 
+ static const size_t kiB = 1024;
+@@ -1737,6 +1739,18 @@
+     return data;
+ }
+ 
++// [edgecore] Tras copiar un tensor desde el mmap, sus páginas ya no hacen falta: soltarlas
++// en ese momento, no al final de la carga. Redondea hacia dentro para no tocar páginas
++// compartidas con el tensor vecino. Las páginas son de solo lectura y se vuelven a leer si hacen falta.
++static void edgecore_release_mapped_range(const uint8_t * data, size_t n) {
++    const uintptr_t page = (uintptr_t) sysconf(_SC_PAGESIZE);
++    const uintptr_t a = ((uintptr_t) data + page - 1) & ~(page - 1);
++    const uintptr_t b = ((uintptr_t) data + n) & ~(page - 1);
++    if (b > a) {
++        madvise((void *) a, b - a, MADV_DONTNEED);
++    }
++}
++
+ bool llama_model_loader::load_all_data(
+         struct ggml_context * ctx,
+         std::vector<ggml_backend_buffer_t> & bufs,
+@@ -1923,6 +1937,11 @@
+                 mmap_used.second = std::max(mmap_used.second, weight->offs + n_size);
+             } else {
+                 ggml_backend_tensor_set(cur, data, 0, n_size);
++                // token_embd también es la matriz de salida: se lee entera en cada token, así que
++                // soltarla forzaría a releerla del archivo en cada paso de decodificación.
++                if (strcmp(ggml_get_name(cur), "token_embd.weight") != 0) {
++                    edgecore_release_mapped_range(data, n_size);   // [edgecore]
++                }
+             }
+         } else {
+             const auto & file = files.at(weight->idx);

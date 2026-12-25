@@ -21,7 +21,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
 endif()
 FetchContent_Declare(llamacpp
     URL https://codeload.github.com/ggml-org/llama.cpp/tar.gz/${LLAMA_REV}
-    URL_HASH SHA256=115c1a130949f2ae13708453adeedeb2337007d0ba31a22be2be629cb97ea8ca)
+    URL_HASH SHA256=115c1a130949f2ae13708453adeedeb2337007d0ba31a22be2be629cb97ea8ca
+    # Suelta las páginas del GGUF por tensor durante la carga (ver docs/npu/memory.md).
+    PATCH_COMMAND patch -p1 --forward -i ${CMAKE_CURRENT_SOURCE_DIR}/tools/npu/llama-release-pages.patch)
 FetchContent_MakeAvailable(llamacpp)
 
 add_executable(edgecore src/main.cpp src/engine.cpp src/platform.cpp)

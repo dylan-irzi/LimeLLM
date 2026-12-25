@@ -1,0 +1,1704 @@
+{
+ "exit_code": 0,
+ "command": [
+  "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+  "--model",
+  "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+  "--file",
+  "/documents/edgecore/litertlm/results/prompt-litertlm.txt",
+  "--ctx",
+  "8192",
+  "--kv",
+  "q8_0",
+  "--block",
+  "128",
+  "--threads",
+  "4",
+  "--max-new",
+  "64",
+  "--backend",
+  "cpu",
+  "--draft",
+  "off"
+ ],
+ "samples": 26,
+ "peak_t": 18.47,
+ "peak_rss_MiB": 1640.4,
+ "peak_anon_MiB": 1588.3,
+ "gguf_resident_peak_MiB": 44.5,
+ "by_category": {
+  "otros": {
+   "tensor_MiB": 26.3,
+   "resident_peak_MiB": 26.3
+  },
+  "per_layer_token_embd": {
+   "tensor_MiB": 1260.0,
+   "resident_peak_MiB": 4.3
+  },
+  "token_embd": {
+   "tensor_MiB": 408.0,
+   "resident_peak_MiB": 408.0
+  },
+  "blk (capas)": {
+   "tensor_MiB": 1000.5,
+   "resident_peak_MiB": 9.7
+  }
+ },
+ "peak_top_mappings": [
+  {
+   "name": "[anon]",
+   "perms": "rw-p",
+   "rss_MiB": 1407.4,
+   "size_MiB": 1509.8
+  },
+  {
+   "name": "[heap]",
+   "perms": "rw-p",
+   "rss_MiB": 133.8,
+   "size_MiB": 138.8
+  },
+  {
+   "name": "[anon]",
+   "perms": "rw-p",
+   "rss_MiB": 44.5,
+   "size_MiB": 46.2
+  },
+  {
+   "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+   "perms": "r--s",
+   "rss_MiB": 26.3,
+   "size_MiB": 26.3
+  },
+  {
+   "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+   "perms": "r--s",
+   "rss_MiB": 14.0,
+   "size_MiB": 1408.3
+  },
+  {
+   "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+   "perms": "r--s",
+   "rss_MiB": 4.3,
+   "size_MiB": 1260.0
+  },
+  {
+   "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+   "perms": "r-xp",
+   "rss_MiB": 3.9,
+   "size_MiB": 6.3
+  },
+  {
+   "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+   "perms": "r-xp",
+   "rss_MiB": 1.1,
+   "size_MiB": 1.4
+  }
+ ],
+ "timeline": [
+  {
+   "t": 1.46,
+   "rss": 373030912,
+   "anon": 254488576,
+   "resident_file_bytes": 70828032,
+   "by_category": {
+    "otros": 896,
+    "token_embd": 70827136
+   },
+   "top": [
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 143.1,
+     "size_MiB": 1408.5
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 141.2,
+     "size_MiB": 1407.4
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 112.8,
+     "size_MiB": 114.1
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 15.7,
+     "size_MiB": 15.7
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 8.0,
+     "size_MiB": 8.0
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.1,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libstdc++.so.6.0.28",
+     "perms": "r-xp",
+     "rss_MiB": 1.0,
+     "size_MiB": 1.7
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.0,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 2.03,
+   "rss": 811134976,
+   "anon": 472391680,
+   "resident_file_bytes": 283820032,
+   "by_category": {
+    "otros": 896,
+    "token_embd": 283819136
+   },
+   "top": [
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 382.0,
+     "size_MiB": 1408.5
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 377.9,
+     "size_MiB": 1407.4
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 112.8,
+     "size_MiB": 114.1
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 15.7,
+     "size_MiB": 15.7
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 8.0,
+     "size_MiB": 8.0
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.1,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libstdc++.so.6.0.28",
+     "perms": "r-xp",
+     "rss_MiB": 1.0,
+     "size_MiB": 1.7
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.0,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 2.74,
+   "rss": 1401556992,
+   "anon": 958795776,
+   "resident_file_bytes": 428830720,
+   "by_category": {
+    "otros": 896,
+    "token_embd": 427819008,
+    "blk (capas)": 1010480
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1072.2,
+     "size_MiB": 1407.4
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 419.7,
+     "size_MiB": 1408.5
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 112.8,
+     "size_MiB": 114.1
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 15.7,
+     "size_MiB": 15.7
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 8.0,
+     "size_MiB": 8.0
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.1,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libstdc++.so.6.0.28",
+     "perms": "r-xp",
+     "rss_MiB": 1.0,
+     "size_MiB": 1.7
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.0,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 3.4,
+   "rss": 1665961984,
+   "anon": 1650765824,
+   "resident_file_bytes": 3342336,
+   "by_category": {
+    "otros": 896,
+    "token_embd": 3341440
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 132.1,
+     "size_MiB": 138.5
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 33.9,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.8,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 3.6,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 3.6,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libstdc++.so.6.0.28",
+     "perms": "r-xp",
+     "rss_MiB": 1.0,
+     "size_MiB": 1.7
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.0,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 4.59,
+   "rss": 1711591424,
+   "anon": 1664479232,
+   "resident_file_bytes": 38670336,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 3731456,
+    "token_embd": 3669120,
+    "blk (capas)": 3735188
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.0,
+     "size_MiB": 138.6
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 44.5,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 26.3,
+     "size_MiB": 26.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 7.6,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 3.6,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 5.67,
+   "rss": 1711591424,
+   "anon": 1664479232,
+   "resident_file_bytes": 39260160,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 3731456,
+    "token_embd": 3669120,
+    "blk (capas)": 4324956
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.0,
+     "size_MiB": 138.6
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 44.5,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 26.3,
+     "size_MiB": 26.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 7.6,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 3.6,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 6.63,
+   "rss": 1712758784,
+   "anon": 1665384448,
+   "resident_file_bytes": 39260160,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 3731456,
+    "token_embd": 3669120,
+    "blk (capas)": 4324956
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.8,
+     "size_MiB": 138.6
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 44.5,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 26.3,
+     "size_MiB": 26.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 7.8,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 3.7,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 7.63,
+   "rss": 1718779904,
+   "anon": 1665429504,
+   "resident_file_bytes": 39522304,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 3862528,
+    "token_embd": 3800192,
+    "blk (capas)": 4324956
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.8,
+     "size_MiB": 138.8
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 44.5,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 26.3,
+     "size_MiB": 26.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 13.4,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 3.7,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 8.2,
+   "rss": 1719218176,
+   "anon": 1665490944,
+   "resident_file_bytes": 45826048,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 4005888,
+    "token_embd": 4062336,
+    "blk (capas)": 10222636
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.8,
+     "size_MiB": 138.8
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 44.5,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 26.3,
+     "size_MiB": 26.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 13.7,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 3.9,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 8.84,
+   "rss": 1719349248,
+   "anon": 1665490944,
+   "resident_file_bytes": 46006272,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 4120576,
+    "token_embd": 4127872,
+    "blk (capas)": 10222636
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.8,
+     "size_MiB": 138.8
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 44.5,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 26.3,
+     "size_MiB": 26.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 13.7,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 3.9,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 9.62,
+   "rss": 1719414784,
+   "anon": 1665490944,
+   "resident_file_bytes": 46071808,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 4186112,
+    "token_embd": 4127872,
+    "blk (capas)": 10222636
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.8,
+     "size_MiB": 138.8
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 44.5,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 26.3,
+     "size_MiB": 26.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 13.7,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 4.0,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 10.22,
+   "rss": 1719545856,
+   "anon": 1665490944,
+   "resident_file_bytes": 46202880,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 4251648,
+    "token_embd": 4193408,
+    "blk (capas)": 10222636
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.8,
+     "size_MiB": 138.8
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 44.5,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 26.3,
+     "size_MiB": 26.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 13.8,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 4.1,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 10.79,
+   "rss": 1719545856,
+   "anon": 1665490944,
+   "resident_file_bytes": 46202880,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 4251648,
+    "token_embd": 4193408,
+    "blk (capas)": 10222636
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.8,
+     "size_MiB": 138.8
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 44.5,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 26.3,
+     "size_MiB": 26.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 13.8,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 4.1,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 11.35,
+   "rss": 1719545856,
+   "anon": 1665490944,
+   "resident_file_bytes": 46202880,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 4251648,
+    "token_embd": 4193408,
+    "blk (capas)": 10222636
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.8,
+     "size_MiB": 138.8
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 44.5,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 26.3,
+     "size_MiB": 26.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 13.8,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 4.1,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 11.92,
+   "rss": 1719545856,
+   "anon": 1665490944,
+   "resident_file_bytes": 46202880,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 4251648,
+    "token_embd": 4193408,
+    "blk (capas)": 10222636
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.8,
+     "size_MiB": 138.8
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 44.5,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 26.3,
+     "size_MiB": 26.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 13.8,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 4.1,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 12.52,
+   "rss": 1719545856,
+   "anon": 1665490944,
+   "resident_file_bytes": 46202880,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 4251648,
+    "token_embd": 4193408,
+    "blk (capas)": 10222636
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.8,
+     "size_MiB": 138.8
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 44.5,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 26.3,
+     "size_MiB": 26.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 13.8,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 4.1,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 13.26,
+   "rss": 1719545856,
+   "anon": 1665490944,
+   "resident_file_bytes": 46202880,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 4251648,
+    "token_embd": 4193408,
+    "blk (capas)": 10222636
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.8,
+     "size_MiB": 138.8
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 44.5,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 26.3,
+     "size_MiB": 26.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 13.8,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 4.1,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 13.93,
+   "rss": 1719545856,
+   "anon": 1665490944,
+   "resident_file_bytes": 46202880,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 4251648,
+    "token_embd": 4193408,
+    "blk (capas)": 10222636
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.8,
+     "size_MiB": 138.8
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 44.5,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 26.3,
+     "size_MiB": 26.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 13.8,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 4.1,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 14.53,
+   "rss": 1719676928,
+   "anon": 1665490944,
+   "resident_file_bytes": 46333952,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 4317184,
+    "token_embd": 4258944,
+    "blk (capas)": 10222636
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.8,
+     "size_MiB": 138.8
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 44.5,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 26.3,
+     "size_MiB": 26.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 13.8,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 4.1,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 15.19,
+   "rss": 1719676928,
+   "anon": 1665490944,
+   "resident_file_bytes": 46333952,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 4317184,
+    "token_embd": 4258944,
+    "blk (capas)": 10222636
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.8,
+     "size_MiB": 138.8
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 44.5,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 26.3,
+     "size_MiB": 26.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 13.8,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 4.1,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 15.78,
+   "rss": 1719676928,
+   "anon": 1665490944,
+   "resident_file_bytes": 46333952,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 4317184,
+    "token_embd": 4258944,
+    "blk (capas)": 10222636
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.8,
+     "size_MiB": 138.8
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 44.5,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 26.3,
+     "size_MiB": 26.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 13.8,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 4.1,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 16.5,
+   "rss": 1719939072,
+   "anon": 1665490944,
+   "resident_file_bytes": 46530560,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 4382720,
+    "token_embd": 4390016,
+    "blk (capas)": 10222636
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.8,
+     "size_MiB": 138.8
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 44.5,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 26.3,
+     "size_MiB": 26.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 13.9,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 4.2,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 17.2,
+   "rss": 1719939072,
+   "anon": 1665490944,
+   "resident_file_bytes": 46596096,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 4448256,
+    "token_embd": 4390016,
+    "blk (capas)": 10222636
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.8,
+     "size_MiB": 138.8
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 44.5,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 26.3,
+     "size_MiB": 26.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 13.9,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 4.2,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 17.79,
+   "rss": 1719939072,
+   "anon": 1665490944,
+   "resident_file_bytes": 46596096,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 4448256,
+    "token_embd": 4390016,
+    "blk (capas)": 10222636
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.8,
+     "size_MiB": 138.8
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 44.5,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 26.3,
+     "size_MiB": 26.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 13.9,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 4.2,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 18.47,
+   "rss": 1720070144,
+   "anon": 1665490944,
+   "resident_file_bytes": 46661632,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 4448256,
+    "token_embd": 4455552,
+    "blk (capas)": 10222636
+   },
+   "top": [
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 1407.4,
+     "size_MiB": 1509.8
+    },
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.8,
+     "size_MiB": 138.8
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 44.5,
+     "size_MiB": 46.2
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 26.3,
+     "size_MiB": 26.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 14.0,
+     "size_MiB": 1408.3
+    },
+    {
+     "name": "/documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf",
+     "perms": "r--s",
+     "rss_MiB": 4.3,
+     "size_MiB": 1260.0
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    }
+   ]
+  },
+  {
+   "t": 19.02,
+   "rss": 150908928,
+   "anon": 142991360,
+   "resident_file_bytes": 46727168,
+   "by_category": {
+    "otros": 27533312,
+    "per_layer_token_embd": 4513792,
+    "token_embd": 4455552,
+    "blk (capas)": 10222636
+   },
+   "top": [
+    {
+     "name": "[heap]",
+     "perms": "rw-p",
+     "rss_MiB": 133.8,
+     "size_MiB": 138.8
+    },
+    {
+     "name": "/documents/edgecore/experimental/npu/bin/edgecore-npu-exp",
+     "perms": "r-xp",
+     "rss_MiB": 3.9,
+     "size_MiB": 6.3
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libc-2.31.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.1,
+     "size_MiB": 1.4
+    },
+    {
+     "name": "/usr/lib/aarch64-linux-gnu/libstdc++.so.6.0.28",
+     "perms": "r-xp",
+     "rss_MiB": 1.0,
+     "size_MiB": 1.7
+    },
+    {
+     "name": "/usr/lib/librknnrt.so",
+     "perms": "r-xp",
+     "rss_MiB": 1.0,
+     "size_MiB": 7.1
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 0.5,
+     "size_MiB": 0.5
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 0.5,
+     "size_MiB": 0.5
+    },
+    {
+     "name": "[anon]",
+     "perms": "rw-p",
+     "rss_MiB": 0.5,
+     "size_MiB": 0.5
+    }
+   ]
+  }
+ ]
+}
