@@ -20,10 +20,14 @@ g++ "${flags[@]}" tests/qwen35/decision.cpp -o bin/decision-test
 g++ "${flags[@]}" tests/qwen35/image.cpp bin/wuffs-*.o -o bin/image-test
 for t in model vision; do g++ "${flags[@]}" "tests/qwen35/$t.cpp" "$build/ggml/src/"libggml{,-cpu,-base}.a -lrknnrt -pthread -ldl -lm -o "bin/qwen35-$t-test"; done
 g++ "${flags[@]}" tests/gemma4/vision.cpp "$build/ggml/src/"libggml{,-cpu,-base}.a -lrknnrt -pthread -ldl -lm -o bin/gemma4-vision-test
+g++ "${flags[@]}" tests/gemma4/speculative.cpp -pthread -o bin/gemma4-speculative-test
+g++ "${flags[@]}" tests/gemma4/reader.cpp "$build/ggml/src/"libggml{,-cpu,-base}.a -lrknnrt -pthread -ldl -lm -o bin/gemma4-reader-test   # con el modelo
+g++ "${flags[@]}" tests/gemma4/npu_attention.cpp "$build/ggml/src/"libggml{,-cpu,-base}.a -lrknnrt -pthread -ldl -lm -o bin/gemma4-npu-attention-test
+g++ "${flags[@]}" benchmarks/gemma4/read_bench.cpp "$build/ggml/src/"libggml{,-cpu,-base}.a -lrknnrt -pthread -ldl -lm -o bin/read-bench
 g++ "${flags[@]}" benchmarks/npu/vision_check.cpp bin/wuffs-*.o "$build/ggml/src/"libggml{,-cpu,-base}.a -lrknnrt -pthread -ldl -lm -o bin/vision-check
 g++ "${flags[@]}" benchmarks/npu/npu_bench.cpp -lrknnrt -pthread -o bin/npu-bench
 g++ "${flags[@]}" -c backends/rknn/backend.cpp -o bin/backend.o
-g++ "${flags[@]}" src/{main,engine,decision,picture,platform}.cpp bin/backend.o "${libs[@]}" -o bin/limellm-npu-exp
+g++ "${flags[@]}" src/{main,engine,decision,picture,platform,gemma4/own}.cpp bin/backend.o "${libs[@]}" -o bin/limellm-npu-exp
 g++ "${flags[@]}" benchmarks/npu/quality.cpp bin/backend.o "${libs[@]}" -o bin/npu-quality
 g++ "${flags[@]}" benchmarks/npu/decode_batch.cpp bin/backend.o "${libs[@]}" -o bin/decode-batch
 g++ "${flags[@]}" benchmarks/npu/head_states.cpp bin/backend.o "${libs[@]}" -o bin/head-states
@@ -35,3 +39,5 @@ bin/image-test
 bin/qwen35-model-test bin/qwen35-model.gguf
 bin/qwen35-vision-test bin/qwen35-vision.gguf
 bin/gemma4-vision-test bin/gemma4-vision.gguf
+bin/gemma4-speculative-test - - . 4 kernels
+bin/gemma4-npu-attention-test

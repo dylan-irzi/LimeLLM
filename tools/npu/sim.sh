@@ -20,7 +20,7 @@ libs=("$out/rust/release/liblimellm_npu.a" "$out/"wuffs-{image,v0.4-impl}.o "$ou
 test -r "${libs[0]}" || { echo "Falta ${libs[0]} (cargo build --release --target x86_64-unknown-linux-gnu)" >&2; exit 1; }
 wrap=-Wl,--wrap=ggml_cpu_extra_compute_forward
 g++ "${flags[@]}" "$root"/benchmarks/npu/quality.cpp "$root"/backends/rknn/backend.cpp "$root"/tests/npu/fake_rknn.cpp $wrap "${libs[@]}" -o "$out/quality" & a=$!
-g++ "${flags[@]}" "$root"/src/{main,engine,decision,picture,platform}.cpp "$root"/backends/rknn/backend.cpp "$root"/tests/npu/fake_rknn.cpp $wrap "${libs[@]}" -o "$out/limellm-sim" & b=$!
+g++ "${flags[@]}" "$root"/src/{main,engine,decision,picture,platform,gemma4/own}.cpp "$root"/backends/rknn/backend.cpp "$root"/tests/npu/fake_rknn.cpp $wrap "${libs[@]}" -o "$out/limellm-sim" & b=$!
 g++ "${flags[@]}" "$root"/tests/qwen35/kernels.cpp -o "$out/qwen35-kernels" & c=$!
 g++ "${flags[@]}" "$root"/tests/qwen35/decision.cpp -o "$out/decision" & d=$!
 fake=("$root"/tests/npu/fake_rknn.cpp "$out/llama/ggml/src/"libggml{,-cpu,-base}.a -pthread -ldl -lm)
@@ -28,6 +28,9 @@ g++ "${flags[@]}" "$root"/tests/qwen35/model.cpp "${fake[@]}" -o "$out/qwen35-mo
 g++ "${flags[@]}" "$root"/tests/qwen35/vision.cpp "${fake[@]}" -o "$out/qwen35-vision" & f=$!
 g++ "${flags[@]}" "$root"/tests/gemma4/vision.cpp "${fake[@]}" -o "$out/gemma4-vision" & i=$!
 g++ "${flags[@]}" "$root"/tests/qwen35/image.cpp "$out/"wuffs-{image,v0.4-impl}.o -o "$out/image" & h=$!
+g++ "${flags[@]}" "$root"/tests/gemma4/speculative.cpp -pthread -o "$out/gemma4-speculative" & j=$!
+g++ "${flags[@]}" "$root"/tests/gemma4/reader.cpp "${fake[@]}" -o "$out/gemma4-reader" & k=$!      # con el modelo real
+g++ "${flags[@]}" "$root"/tests/gemma4/npu_attention.cpp "${fake[@]}" -o "$out/gemma4-npu-attention" & l=$!
 wait $a
 wait $b
 wait $c
@@ -36,11 +39,21 @@ wait $e
 wait $f
 wait $h
 wait $i
+wait $j
+wait $k
+wait $l
 "$out/qwen35-kernels"
 "$out/decision"
 "$out/image"
+"$out/gemma4-speculative" - - . 4 kernels
 "$out/qwen35-model" "$out/qwen35-model.gguf" & a=$!
 "$out/qwen35-vision" "$out/qwen35-vision.gguf"
 "$out/gemma4-vision" "$out/gemma4-vision.gguf"
+"$out/gemma4-npu-attention" & b=$!
+FAKE_RKNN_FAIL=7 "$out/gemma4-npu-attention" & c=$!
+FAKE_RKNN_CORRUPT=9 "$out/gemma4-npu-attention" & d=$!
+wait $b
+wait $c
+wait $d
 wait $a
 echo "$out"

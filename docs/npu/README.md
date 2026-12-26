@@ -69,7 +69,8 @@ Prefill de 616 posiciones, `profile`, ejecutable experimental:
 | --- | --- |
 | FP16×FP16, INT8×INT8→INT32 | Funcionan, exactos en `caps` |
 | INT8×INT8→INT8 | Ejecuta, pero error L2 del 69 % sin ajustar escalas |
-| INT4×INT4→INT16, INT8×INT8→FP32 | `abort()` en `caps`. INT4 ejecuta en `sweep`, sin exactitud comprobada |
+| INT4×INT4→INT16 | En diseño nativo funciona y es exacto: 400 de 400 celdas en cinco formas, 466–652 GMAC/s por núcleo a 300 MHz. Se satura en ±32767. En diseño normal, `abort()` en `caps` |
+| INT8×INT8→FP32 | `abort()` en `caps` |
 | FP16×INT8, FP16×INT4, INT8×INT4 | Rechazados (−5) |
 | Máscaras de varios núcleos (3 y 7) | Rechazadas. Se usa un contexto por núcleo |
 
@@ -93,7 +94,7 @@ FP16 e INT4 y las primeras filas de `micro.jsonl` son anteriores a `--warm`: inc
 
 | Decisión | Motivo |
 | --- | --- |
-| INT8×INT8→INT32, B y A/C en diseño nativo | 2,6 veces más rápido que FP16 y sin precisiones mixtas disponibles. INT4×INT4 exigiría activaciones de 4 bits. |
+| INT8×INT8→INT32, B y A/C en diseño nativo | 2,6 veces más rápido que FP16 y sin precisiones mixtas disponibles. INT4×INT4 exige activaciones de 4 bits y pesos con una escala por fila: con esos pesos el KL sube a 0,29–0,39 y el token más probable solo coincide en el 71–75 %. Girados como en [TurboQuant](own-text.md#turboquant), 0,19. |
 | Q4_0 a INT8 con tabla de 16 entradas por bloque | Un bloque Q4_0 coincide con la celda de 32 valores del diseño nativo. No se materializa FP16. Escala por fila de salida. |
 | Activación en dos pasadas INT8 (valor y residuo/254) | Una sola pasada da hasta 7,5 % de error en `ffn_down` por valores atípicos. |
 | Unidades {gate, up} y {q, k, v} | Comparten entrada: una conversión y un envío. |

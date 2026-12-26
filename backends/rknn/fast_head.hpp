@@ -164,6 +164,12 @@ public:
         const int n = int(chosen.size()), from = n * ith / nth, to = n * (ith + 1) / nth;
         for (int i = from; i < to; ++i) out[chosen[i].id] = exact(weights, stride, chosen[i].id);
     }
+    // Hilo 0, tras refine: el mejor candidato. En un empate, el de menor identificador.
+    int32_t winner(const float *out) const {
+        int32_t id = chosen.front().id;
+        for (const auto &h : chosen) if (out[h.id] > out[id] || (out[h.id] == out[id] && h.id < id)) id = h.id;
+        return id;
+    }
     // Hilo 0, tras refine: true si el token propuesto pierde con claridad y las filas
     // siguientes del lote ya no se van a leer.
     bool rejects(int row, const float *out) const {

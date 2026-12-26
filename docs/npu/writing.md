@@ -1,5 +1,7 @@
 # Velocidad de escritura y camino para subirla
 
+Estas medidas son del motor `llama`. Las de `--motor propio`, en [own-text.md](own-text.md).
+
 Orange Pi 5, 22-12-2026, Q4_0, KV Q8_0, 4 hilos A76, respuestas de 128 tokens salvo indicación. Cada cifra es una ejecución, excepto las tres del texto corto.
 
 | Texto leído | Placa fresca (54–56 °C al empezar) | En caliente |

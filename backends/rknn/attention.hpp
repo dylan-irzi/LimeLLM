@@ -227,10 +227,17 @@ inline void attention_q8(const AttnJob &j) {
 // Une a (top, sum, acc) el resultado parcial de otro tramo de claves.
 inline void attention_join(float &top, float &sum, float *acc, float t, float s, const float *y, int dv) {
     if (!(s > 0)) return;
-    float old = 1, now = 1;
-    if (t > top) { old = std::exp(top - t); top = t; } else now = std::exp(t - top);
-    sum = sum * old + s * now;
-    for (int c = 0; c < dv; ++c) acc[c] = acc[c] * old + y[c] * now;
+    // Un solo producto por suma: con dos, el compilador elige cuál fusionar y el redondeo cambia según el sitio.
+    if (t > top) {
+        const float old = std::exp(top - t);
+        top = t;
+        sum = sum * old + s;
+        for (int c = 0; c < dv; ++c) acc[c] = acc[c] * old + y[c];
+    } else {
+        const float now = std::exp(t - top);
+        sum += s * now;
+        for (int c = 0; c < dv; ++c) acc[c] += y[c] * now;
+    }
 }
 
 // Fila Q8_0 a INT8 con una sola escala. Devuelve la escala.

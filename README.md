@@ -12,6 +12,7 @@ bin/limellm-npu-exp --model /documents/edgecore/models/gemma-4-E2B-it-Q4_0.gguf 
 
 - La NPU procesa los textos largos. Los A76 generan la respuesta.
 - El borrador oficial de Google acelera la escritura: entre 15 y 28 tok/s con textos cortos y la placa fresca. Con 8192 tokens o más casi no mejora.
+- `--motor propio` lee y escribe con el código propio, sin llama.cpp. Lee los textos largos con NPU y CPU a la vez: con 8192 tokens, 13,5 s hasta el primer token frente a 34,7 s. En cuatro textos cortos también escribe más rápido. Ver [texto con el motor propio](docs/npu/own-text.md).
 - Si falta RAM para la NPU, sigue en CPU. `--backend cpu` y `--draft off` desactivan cada parte.
 
 Medidas y límites: [NPU](docs/npu/README.md), [textos largos](docs/npu/long-context.md), [escritura y borrador](docs/npu/writing.md), [cabeza rápida](docs/npu/fast-head.md), [expertos en SSD](docs/npu/experts.md).

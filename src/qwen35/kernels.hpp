@@ -3,6 +3,7 @@
 // tiene ruta escalar para probarla en PC.
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -130,6 +131,57 @@ inline void mul_sigmoid(float *y, const float *x, int n) {
 #else
     for (int i = 0; i < n; ++i) y[i] /= 1 + std::exp(-x[i]);
 #endif
+}
+
+// Giro de TurboQuant (arXiv 2504.19874) para x, de K valores: signos fijos al azar, Hadamard por bloques y,
+// si K = 3 * 2^n, la reflexión que mezcla los tres. Es ortogonal: si se giran igual las filas de una matriz
+// y su entrada, el producto no cambia. Reparte los valores extremos entre todas las dimensiones, y así una
+// sola escala INT8 por fila basta. El paper usa una matriz densa; Hadamard hace lo mismo con K log K sumas.
+inline bool can_turn(int K) { const int h = K & -K; return h >= 16 && K <= 8192 && (K == h || K == 3 * h); }
+inline void turn(float *x, int K) {
+    static const auto flip = [] {
+        std::array<uint32_t, 8192> s{};
+        uint32_t g = 0x9E3779B9;
+        for (auto &v : s) { g ^= g << 13; g ^= g >> 17; g ^= g << 5; v = g & 0x80000000u; }
+        return s;
+    }();
+    const int h = K & -K;
+    const float by = 1 / std::sqrt(float(h));
+#if defined(__aarch64__)
+    for (float *b = x; b < x + K; b += h) {
+        const uint32_t *f = flip.data() + (b - x);
+        for (int i = 0; i < h; i += 4) {                        // parejas a distancia 1 y 2, dentro del registro
+            const auto v = vmulq_n_f32(vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(vld1q_f32(b + i)), vld1q_u32(f + i))), by);
+            const auto a = vtrn1q_f32(v, v), c = vtrn2q_f32(v, v);
+            const auto one = vreinterpretq_f64_f32(vtrn1q_f32(vaddq_f32(a, c), vsubq_f32(a, c)));
+            const auto l = vreinterpretq_f32_f64(vdupq_laneq_f64(one, 0)), r = vreinterpretq_f32_f64(vdupq_laneq_f64(one, 1));
+            vst1q_f32(b + i, vcombine_f32(vget_low_f32(vaddq_f32(l, r)), vget_low_f32(vsubq_f32(l, r))));
+        }
+        int w = 4;
+        for (; w * 4 <= h; w *= 4) for (int i = 0; i < h; i += 4 * w) for (float *p = b + i; p < b + i + w; p += 4) {
+            const auto a = vld1q_f32(p), c = vld1q_f32(p + w), d = vld1q_f32(p + 2 * w), e = vld1q_f32(p + 3 * w);
+            const auto s = vaddq_f32(a, c), t = vsubq_f32(a, c), u = vaddq_f32(d, e), v = vsubq_f32(d, e);
+            vst1q_f32(p, vaddq_f32(s, u)); vst1q_f32(p + w, vaddq_f32(t, v)); vst1q_f32(p + 2 * w, vsubq_f32(s, u)); vst1q_f32(p + 3 * w, vsubq_f32(t, v));
+        }
+        if (w < h) for (float *p = b; p < b + w; p += 4) {
+            const auto a = vld1q_f32(p), c = vld1q_f32(p + w);
+            vst1q_f32(p, vaddq_f32(a, c)); vst1q_f32(p + w, vsubq_f32(a, c));
+        }
+    }
+#else
+    for (int i = 0; i < K; ++i) x[i] *= flip[i] ? -by : by;
+    for (int b = 0; b < K; b += h) for (int w = 1; w < h; w *= 2) for (int i = b; i < b + h; i += 2 * w) for (int j = i; j < i + w; ++j) {
+        const float a = x[j], c = x[j + w];
+        x[j] = a + c;
+        x[j + w] = a - c;
+    }
+#endif
+    if (K != h) for (int i = 0; i < h; ++i) {
+        const float t = (x[i] + x[i + h] + x[i + 2 * h]) * (2 / 3.f);
+        x[i] -= t;
+        x[i + h] -= t;
+        x[i + 2 * h] -= t;
+    }
 }
 
 constexpr int kEdges = 4, kMostEdges = 32;          // por fila, según la matriz. Múltiplos de 4
@@ -424,6 +476,25 @@ inline void to_float(const int32_t *const *c, int parts, size_t col, float sa, c
         float v = sa * s;
         for (int e = 0; e < kEdges; ++e) v += value[e] * w[e][j];
         y[j] = v * sb[j];
+    }
+#endif
+}
+// Sin valores apartados: y = C * sa * sb.
+inline void to_float_plain(const int32_t *const *c, int parts, size_t col, float sa, const float *sb, int n, float *y, bool ahead) {
+#if defined(__aarch64__)
+    for (int j = 0; j < n; j += 16) for (int i = 0; i < 4; ++i) {
+        const size_t at = size_t(j / 4 + i) * col;
+        if (ahead) for (int p = 0; p < parts; ++p) __builtin_prefetch(c[p] + at + 32, 0, 3);
+        auto s = vld1q_s32(c[0] + at);
+        for (int p = 1; p < parts; ++p) s = vaddq_s32(s, vld1q_s32(c[p] + at));
+        vst1q_f32(y + j + i * 4, vmulq_f32(vmulq_n_f32(vcvtq_f32_s32(s), sa), vld1q_f32(sb + j + i * 4)));
+    }
+#else
+    (void)ahead;
+    for (int j = 0; j < n; ++j) {
+        int32_t s = 0;
+        for (int p = 0; p < parts; ++p) s += c[p][j / 4 * col + j % 4];
+        y[j] = sa * float(s) * sb[j];
     }
 #endif
 }

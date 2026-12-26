@@ -1,6 +1,7 @@
 // Doble de prueba de librknnrt para PC. NO es aceleración: calcula en la CPU el
 // producto INT8 exacto con los diseños nativos documentados para RK3588.
 // FAKE_RKNN_FAIL=N hace fallar el envío N. FAKE_RKNN_CORRUPT=N altera su salida.
+// FAKE_RKNN_ROWS=M solo cuenta los productos de M filas o más: con 1024, los de la atención global de Gemma 4.
 // Sirve para validar precisión y conversiones sin placa. Nunca se instala.
 #include "rknn_matmul_api.h"
 #include <atomic>
@@ -74,14 +75,15 @@ int rknn_matmul_set_io_mem(rknn_matmul_ctx c, rknn_tensor_mem *m, rknn_matmul_te
 }
 int rknn_matmul_run(rknn_matmul_ctx h) {
     static std::atomic<int> calls{0};
-    const int call = ++calls;
-    auto is = [&](const char *n) { const char *v = std::getenv(n); return v && std::atoi(v) == call; };
+    const char *rows = std::getenv("FAKE_RKNN_ROWS");
+    const int call = rows && get(h)->i.M < std::atoi(rows) ? 0 : ++calls;
+    auto is = [&](const char *n) { const char *v = std::getenv(n); return v && call && std::atoi(v) == call; };
     if (is("FAKE_RKNN_FAIL")) return -1;
     auto &c = *get(h);
     if (!c.m[0] || !c.m[1] || !c.m[2]) return -1;
     const int M = c.i.M, K = c.i.K, N = c.i.N;
-    const auto *a = static_cast<int8_t *>(c.m[0]->virt_addr) + c.m[0]->offset, *b = static_cast<int8_t *>(c.m[1]->virt_addr);
-    auto *y = static_cast<int32_t *>(c.m[2]->virt_addr);
+    const auto *a = static_cast<int8_t *>(c.m[0]->virt_addr) + c.m[0]->offset, *b = static_cast<int8_t *>(c.m[1]->virt_addr) + c.m[1]->offset;
+    auto *y = reinterpret_cast<int32_t *>(static_cast<int8_t *>(c.m[2]->virt_addr) + c.m[2]->offset);
     std::vector<int8_t> x(size_t(M) * K);
     for (int m = 0; m < M; ++m) for (int k = 0; k < K; k += 16) std::memcpy(&x[size_t(m) * K + k], a + size_t(k) * M + m * 16, 16);
     for (int n = 0; n < N; ++n) for (int m = 0; m < M; ++m)

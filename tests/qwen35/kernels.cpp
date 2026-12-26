@@ -75,6 +75,43 @@ int main(int argc, char **) {
             check(distance(y, want, y.size()), .012, "producto INT8");
         }
     }
+    // Giro: conserva los productos, reparte un valor extremo y, con él, INT8 sin apartar nada da un error mucho menor.
+    for (int K : {256, 1536, 2048, 6144}) {
+        check(!can_turn(K), 0, "tamaño que se puede girar");
+        auto x = random(K), y = random(K);
+        const float before = dot(x.data(), y.data(), K), norm = dot(x.data(), x.data(), K);
+        turn(x.data(), K);
+        turn(y.data(), K);
+        check(std::fabs(dot(x.data(), y.data(), K) - before) / norm, 1e-5, "giro, producto");
+        check(std::fabs(dot(x.data(), x.data(), K) - norm) / norm, 1e-5, "giro, norma");
+        std::vector<float> one(K);
+        one[K / 3] = 1;
+        turn(one.data(), K);
+        check(edge::npu::peak(one.data(), K), 1.01 / std::sqrt(double(K & -K)), "giro, valor extremo");
+    }
+    check(can_turn(1280), 0, "tamaño que no se puede girar");
+    {
+        const int K = 1536, N = 96;
+        Shape s(K, N);
+        auto w = random(size_t(N) * K), x = random(size_t(8) * K);
+        for (int m = 0; m < 8; ++m) for (int e = 0; e < 12; ++e) x[size_t(m) * K + (e * 700 + m) % K] *= 200;      // más extremos de los que se apartan
+        double error[2];
+        for (int turned = 0; turned < 2; ++turned) {
+            auto a = w, b = x;
+            Unit u;
+            u.turned = turned;
+            if (turned) for (int n = 0; n < N; ++n) turn(&a[size_t(n) * K], K);
+            pack(u, s, a);
+            Slot t;
+            prepare(t, s);
+            for (int m = 0; m < 8; m += 4) t.quantize(u, &b[size_t(m) * K], m, 4);
+            for (int i = 0; i < chunks(s); ++i) multiply(u, t, 8, i);
+            std::vector<float> y(8 * N), want(8 * N);
+            for (int m = 0; m < 8; ++m) { t.read(u, m, 0, N, &y[m * N]); for (int n = 0; n < N; ++n) want[m * N + n] = dot(&x[size_t(m) * K], &w[size_t(n) * K], K); }
+            error[turned] = distance(y, want, y.size());
+        }
+        check(error[1], std::min(.015, error[0] / 2), "producto INT8 girado");
+    }
     // Atención en 8 bits frente al cálculo directo, con claves muy parecidas a su fila.
     for (auto [n, rows] : {std::pair{4, 1}, {32, 4}, {140, 7}, {1000, 80}, {6400, 80}}) {
         if (n == 6400 && !bench) continue;

@@ -99,6 +99,7 @@ struct Unit {
     rknn_tensor_mem *mem[kBlocks][std::size(kSizes)]{};
 #endif
     int edges = kEdges;                                     // valores extremos que se apartan por fila
+    bool turned = false;                                    // filas y entrada giradas (turn): no hay extremos que apartar
     bool npu = false;
     std::atomic<bool> checked{false};
     std::unique_ptr<std::atomic<const int8_t *>[]> columns; // por k, extraídas al usarse
@@ -155,7 +156,8 @@ struct Slot {
     void quantize(const Unit &u, float *x, int m, int have) {
         const int K = u.shape->K;
         for (int r = 0; r < have; ++r) {
-            const float top = take_edges(x + size_t(r) * K, K, dim[m + r], value[m + r], u.edges);
+            if (u.turned) turn(x + size_t(r) * K, K);
+            const float top = take_edges(x + size_t(r) * K, K, dim[m + r], value[m + r], u.turned ? 0 : u.edges);
             scale[m + r] = top > 0 ? top / 127.f : 1.f;
         }
         npu::quant_a(x, K, 0, have, {size_t(kSizes[size]), 16}, K, a + m * 16, scale + m);
@@ -173,6 +175,7 @@ struct Slot {
             int parts = 0;
             if (cpu) part[parts++] = mine + from * M + m * 4;
             else for (int i : span.blocks) part[parts++] = c[s.blocks[i].core] + s.blocks[i].at + (from - s.blocks[i].n) * M + m * 4;
+            if (u.turned) { to_float_plain(part, parts, M * 4, scale[m], &u.scale[from], to - from, y + (from - n0), m % 4 == 0); continue; }
             // Van de mayor a menor, con ceros al final.
             int edges = kEdges;
             while (edges < u.edges && value[m][edges] != 0) edges += 4;

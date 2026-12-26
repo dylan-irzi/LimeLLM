@@ -1,6 +1,6 @@
 #include "policy.hpp"
 #include "draft.hpp"
-#include "picture.hpp"
+#include "prompt.hpp"
 #ifdef EDGE_RKNN
 #include "accelerator.hpp"
 #include <exception>
@@ -27,7 +27,6 @@ void edge_fast_head(edge::FastHead *);
 
 namespace edge {
 namespace {
-using Tokens = std::vector<llama_token>;
 
 void validate(const llama_model *m, int ctx) {
     auto meta = [m](const char *key) { return edge::meta(m, key); };
@@ -50,65 +49,6 @@ Tokens encode(const llama_vocab *v, const std::string &s, bool special = false) 
     Tokens out(-n);
     if (llama_tokenize(v, s.data(), s.size(), out.data(), -n, false, special) != -n)
         throw std::runtime_error("Tokenización incompleta");
-    return out;
-}
-
-void append(Tokens &a, const Tokens &b) { a.insert(a.end(), b.begin(), b.end()); }
-
-// Una sola petición de texto. Separar delimitadores y contenido impide interpretar
-// marcadores escritos por el usuario como instrucciones de control del chat.
-// doc: tokens iniciales que no dependen de la pregunta.
-// Las filas de las imágenes van en su sitio con los identificadores -2, -3...
-Tokens prepare(const llama_vocab *v, const Options &o, const Pictures *pictures, int &needle_pos, int &doc) {
-    const auto bos = llama_vocab_bos(v);
-    if (bos == LLAMA_TOKEN_NULL || encode(v, "<|turn>", true).size() != 1 ||
-        encode(v, "<turn|>", true).size() != 1)
-        throw std::runtime_error("Faltan marcadores de Gemma 4");
-    Tokens out{bos};
-    std::string lead;
-    if (!pictures) append(out, encode(v, "<|turn>user\n", true));
-    else {
-        // Como la plantilla del modelo: cada imagen entre dos saltos de línea, y después el texto.
-        if (encode(v, "<|image>", true).size() != 1 || encode(v, "<image|>", true).size() != 1) throw std::runtime_error("El GGUF no tiene los marcadores de imagen de Gemma 4");
-        std::string before = "<|turn>user\n\n\n<|image>";
-        int row = 0;
-        for (const auto &p : pictures->list) {
-            append(out, encode(v, before, true));
-            for (int i = 0; i < p.tokens; ++i) out.push_back(-2 - row++);
-            before = "<image|>\n\n\n\n<|image>";
-        }
-        append(out, encode(v, "<image|>", true));
-        lead = "\n\n";
-    }
-    auto tail = encode(v, "<turn|>\n<|turn>model\n", true);
-    if (o.depth < 0) {
-        if (!o.prompt.empty()) { append(out, encode(v, lead + o.prompt)); lead = "\n"; }
-        else if (lead.empty()) lead = "\n";
-        doc = int(out.size());
-        if (!o.question.empty()) append(out, encode(v, lead + o.question));
-    } else {
-        append(out, encode(v, "Lee el registro y localiza la clave de Faro.\n"));
-        const auto record = encode(v, "\nLa clave de Faro es " + o.needle + ".\n");
-        const auto query = encode(v, "\n" + (o.question.empty() ? std::string("¿Cuál es la clave de Faro? Responde solo con sus seis dígitos.") : o.question));
-        // Con --kv-cache el documento no puede depender de la longitud de la pregunta.
-        const int asked = o.cache.empty() ? int(query.size()) : 64;
-        const int room = o.ctx - o.limit - asked - int(out.size()+tail.size()+record.size());
-        if (room < 0) throw std::runtime_error("Espacio insuficiente para la prueba");
-        Tokens filler;
-        for (int i = 0; int(filler.size()) < room; ++i) {
-            append(filler, encode(v, "Registro " + std::to_string(i) +
-                ". La clave de Puerto es " + std::to_string(100000 + i) + ".\n"));
-        }
-        const int split = room * o.depth / 100;
-        out.insert(out.end(), filler.begin(), filler.begin()+split);
-        needle_pos = int(out.size());
-        append(out, record);
-        out.insert(out.end(), filler.begin()+split, filler.begin()+room);
-        doc = int(out.size());
-        append(out, query);
-    }
-    append(out, tail);
-    check_length(out.size(), o.limit, o.ctx);
     return out;
 }
 
@@ -204,7 +144,8 @@ void generate(const Options &asked) {
     validate(model.get(), o.ctx);
     const auto *vocab = llama_model_get_vocab(model.get());
     int needle_pos = -1, doc = 0;
-    auto ids = prepare(vocab, o, pictures.get(), needle_pos, doc);
+    auto ids = prepare([vocab](const std::string &text, bool special) { return encode(vocab, text, special); },
+                       llama_vocab_bos(vocab), o, pictures.get(), needle_pos, doc);
     // KV del documento en disco. La primera cifra identifica el modelo.
     int cached = 0;
     double load_ms = 0, save_ms = 0;

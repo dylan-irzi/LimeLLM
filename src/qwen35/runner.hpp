@@ -95,6 +95,19 @@ public:
     }
 };
 
+// Un producto que no es de una matriz de pesos, como la atención de gemma4/npu_attention.hpp.
+struct Product {
+    virtual ~Product() = default;
+    virtual bool device() const = 0;                // si la NPU puede hacerlo
+    virtual const char *label() const = 0;
+    virtual int chunks(const Slot &s) const = 0;    // trozos en la CPU
+    virtual void multiply(Slot &s, int chunk) = 0;
+    virtual bool exact(const Slot &s) const = 0;    // comprueba unas celdas
+#ifdef EDGE_NPU2
+    virtual bool run(Slot &s, int core) = 0;        // la parte de un núcleo, siempre en el mismo hilo
+#endif
+};
+
 class Runner {
 protected:
     using Clock = std::chrono::steady_clock;
@@ -105,6 +118,7 @@ protected:
         int base = 0, rows = 0, index = 0, layer = 0, size = 0, stage = 0;
         Slot *slot{};
         Unit *job{};
+        Product *other{};                           // en lugar de job
         bool matmul = false;                        // la etapa en curso es un producto en la CPU
         int count = 0, next = 0;
         std::atomic<int> left{0};
@@ -184,9 +198,10 @@ private:
         ready.push_back(&t);
         announce();
     }
-    void on_cpu(Tile &t) { t.matmul = true; offer(t, chunks(*t.job->shape)); }
+    void on_cpu(Tile &t) { t.matmul = true; offer(t, t.other ? t.other->chunks(*t.slot) : chunks(*t.job->shape)); }
     void complete(Tile &t) {
         if (t.matmul) { t.slot->cpu = true; ++count.cpu_jobs; start(t, t.stage); return; }
+        t.other = nullptr;
         if (t.job) {                                // ya se ha leído su resultado
             --t.job->users;
             t.job->trim();
@@ -220,7 +235,7 @@ protected:
         t.job = &u;
         t.stage = stage;
         ++u.users;
-        for (int m = 0; m < t.rows; ++m) for (int e = 0; e < u.edges; ++e) {
+        if (!u.turned) for (int m = 0; m < t.rows; ++m) for (int e = 0; e < u.edges; ++e) {
             const int k = t.slot->dim[m][e];
             u.hits[k] += u.hits[k] < 255;
             if (!u.asked[k] && !u.columns[k]) { u.asked[k] = 1; columns.push_back({&u, k}); }
@@ -228,6 +243,13 @@ protected:
         if (npu_ok && u.npu) { jobs.push_back(&t); announce(); }
         else on_cpu(t);
     }
+    void multiply_then(Tile &t, Product &p, int stage) {
+        t.other = &p;
+        t.stage = stage;
+        if (npu_ok && p.device()) { jobs.push_back(&t); announce(); }
+        else on_cpu(t);
+    }
+    bool has_npu() const { return npu_ok; }
     void finish() { std::lock_guard l(sleep); running = false; announce(); done.notify_all(); }
 
     // Teselas para rows filas. Las de 80 cuestan 9 y las de 64, 8: gana el reparto más barato.
@@ -315,6 +337,7 @@ private:
                 const auto from = Clock::now();
                 const int kind = u ? kMaxStages + 1 : t->matmul ? kMaxStages : t->stage;
                 if (u) u->column(chunk);
+                else if (t->matmul && t->other) t->other->multiply(*t->slot, chunk);
                 else if (t->matmul) multiply(*t->job, *t->slot, t->rows, chunk);
                 else stage(*t, chunk, scratch.data(), rows);
                 spent[kind] += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - from).count());
@@ -355,15 +378,16 @@ private:
                 ++mark;
                 Tile &t = *r->tile;
                 const auto from = Clock::now();
-                if (!Npu::run(*t.job, *t.slot, core)) r->bad = true;
+                if (!(t.other ? t.other->run(*t.slot, core) : Npu::run(*t.job, *t.slot, core))) r->bad = true;
                 if (core == 0) npu_us += uint64_t(ms(from) * 1000);
                 if (r->left.fetch_sub(1, std::memory_order_acq_rel) != 1) continue;
                 bool ok = !r->bad;
-                if (ok && (!t.job->checked.exchange(true) || check_all)) { ok = Npu::exact(*t.job, *t.slot, t.rows, check_all); ++count.checked; }
+                if (ok && t.other) { ok = t.other->exact(*t.slot); ++count.checked; }
+                else if (ok && (!t.job->checked.exchange(true) || check_all)) { ok = Npu::exact(*t.job, *t.slot, t.rows, check_all); ++count.checked; }
                 lock();
                 if (ok) { ++count.npu_jobs; t.slot->cpu = false; start(t, t.stage); }
                 else {
-                    if (npu_ok.exchange(false)) std::fprintf(stderr, "RKNN %s: fallo de ejecución o de verificación, sigue en CPU\n", t.job->label.c_str());
+                    if (npu_ok.exchange(false)) std::fprintf(stderr, "RKNN %s: fallo de ejecución o de verificación, sigue en CPU\n", t.other ? t.other->label() : t.job->label.c_str());
                     ++count.failed;
                     on_cpu(t);
                 }
@@ -399,6 +423,7 @@ private:
                     for (int j = 0; j < 32; ++j) {
                         float *to = &f[size_t(j) * s.K];
                         ggml_get_type_traits(c.from->type)->to_float(&raw[(n + j) * row], to, s.K);
+                        if (u.turned) turn(to, s.K);
                         const float top = npu::peak(to, s.K);
                         u.scale[col + j] = top > 0 ? top / 127.f : 1.f;
                     }
@@ -420,16 +445,18 @@ protected:
     Runner(const std::string &path, const std::string &prefix, int threads, int domain) : file(path, prefix), threads(threads), domain(domain) {
         for (int i = 0; i < setting("EDGE_SLOTS", 6); ++i) { slots.push_back(std::make_unique<Slot>()); slots[i]->index = i; }
     }
-    // Matrices con la misma entrada de K valores y sus salidas una detrás de otra.
-    Unit *unit(const std::string &label, int K, const std::vector<std::pair<std::string, int>> &parts) {
+    // Matrices con la misma entrada de K valores y sus salidas una detrás de otra. most: si no es 0, solo
+    // se usan las primeras salidas de cada una.
+    Unit *unit(const std::string &label, int K, const std::vector<std::pair<std::string, int>> &parts, int most = 0) {
         auto u = std::make_unique<Unit>();
         u->label = label;
         int N = 0;
         for (auto &p : parts) {
             const auto id = file.find(p.first, {K, p.second});
             require(ggml_get_type_traits(file.type(id))->to_float, p.first + ": tipo no admitido");
-            u->sources.push_back({p.first, file.type(id), file.where(id), p.second});
-            N += p.second;
+            const int n = most ? std::min(most, p.second) : p.second;
+            u->sources.push_back({p.first, file.type(id), file.where(id), n});
+            N += n;
         }
         for (auto &s : shapes) if (s->K == K && s->N == N) u->shape = s.get();
         if (!u->shape) { shapes.push_back(std::make_unique<Shape>(K, N)); u->shape = shapes.back().get(); }

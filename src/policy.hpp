@@ -21,6 +21,7 @@ struct Options {
     std::string request;        // petición JSON para SenseNova-Decision, o "-" para una por línea
     std::string mmproj;         // codificador de imágenes, o vacío
     std::vector<std::string> images;                // archivos que lee Gemma antes del texto
+    std::string motor="llama";  // texto de Gemma: llama (por defecto) o propio (src/gemma4)
     std::string draft="auto";   // borrador para generación especulativa: ruta, auto u off
     std::string head="auto";    // cabeza rápida: ruta, auto u off
     int draft_max = 3;          // 3 y el token pendiente llenan el núcleo de 4 filas

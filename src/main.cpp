@@ -1,4 +1,5 @@
 #include "policy.hpp"
+#include "gemma4/own.hpp"
 #include <charconv>
 #include <fstream>
 #include <iostream>
@@ -44,11 +45,13 @@ edge::Options parse(int argc, char **argv) {
         else if (k == "--max-new") o.limit = number(v, 1, 131071);
         else if (k == "--question") o.question = v;
         else if (k == "--draft") o.draft = v;
+        else if (k == "--motor") {
+            if (v != "propio" && v != "llama") throw std::runtime_error("Motor inválido: " + v);
+            o.motor = v;
+        }
         else if (k == "--draft-max") o.draft_max = number(v, 1, 15);
-#ifdef EDGE_NPU2
         else if (k == "--kv-cache") o.cache = v;
         else if (k == "--head") o.head = v;
-#endif
         else if (k == "--decide") o.request = v;
         else if (k == "--image") o.images.push_back(v);
         else if (k == "--mmproj") o.mmproj = v;
@@ -107,7 +110,14 @@ edge::Options parse(int argc, char **argv) {
     if (o.disk && drafting) throw std::runtime_error("--draft no es compatible con --disk");
     if (o.disk && o.backend != "cpu") throw std::runtime_error("--disk solo funciona con --backend cpu");
     if (!o.disk && o.block > 512) throw std::runtime_error("--block admite hasta 512 sin --disk");
-    if (!o.cache.empty() && o.question.empty() && o.needle.empty())
+#ifndef EDGE_NPU2
+    if (o.motor == "llama" && (seen.count("--kv-cache") || seen.count("--head")))
+        throw std::runtime_error("--kv-cache y --head necesitan --motor propio en este ejecutable");
+#endif
+#ifndef EDGE_NPU2
+    if (o.motor == "propio" && o.backend == "hybrid") throw std::runtime_error("--motor propio solo usa la CPU en este ejecutable");
+#endif
+    if (!o.cache.empty() && o.motor == "llama" && o.question.empty() && o.needle.empty())
         throw std::runtime_error("--kv-cache necesita --question");
     return o;
 }
@@ -119,14 +129,14 @@ int main(int argc, char **argv) {
                      "--needle 123456 --depth 0..100)\n"
                      "  [--ctx 8192] [--max-new 64] [--block 128] [--threads 4] "
                      "[--big] [--kv f16|q8_0|q4_0] [--reserve-mib 1024]\n"
-                     "  [--draft auto|off|BORRADOR.gguf] [--draft-max 3]\n"
+                     "  [--motor llama|propio] [--draft auto|off|BORRADOR.gguf] [--draft-max 3]\n"
+                     "  [--question TEXTO] [--kv-cache RUTA] [--head auto|off|CABEZA.bin]\n"
                      "  [--image FOTO.jpg|.png]... [--mmproj mmproj-gemma-4-E2B-it.gguf] [--image-tokens 280]\n"
                      "limellm --model SenseNova-Decision.gguf --decide PETICION.json|-\n"
                      "  [--mmproj mmproj-SenseNova-Decision.gguf] [--image-tokens 1600] [--ctx 8192]\n";
 #ifdef EDGE_RKNN
         std::cout << "  [--backend auto|cpu|hybrid] [--npu-mib 1024]\n"
-                     "  [--question TEXTO] [--kv-cache RUTA] [--disk]\n"
-                     "  [--head auto|off|CABEZA.bin]\n";
+                     "  [--disk]\n";
 #endif
         return 0;
     }
@@ -137,7 +147,9 @@ int main(int argc, char **argv) {
         // Por defecto también en los A76, sin exigirlo.
         else try { edge::bind_big(o.threads); } catch (const std::exception &) {}
 #endif
-        o.request.empty() ? edge::generate(o) : edge::decide(o);
+        if (!o.request.empty()) edge::decide(o);
+        else if (o.motor == "propio") edge::gemma4::generate_text(o);
+        else edge::generate(o);
     } catch (const std::exception &e) {
         std::cerr << "limellm: " << e.what() << '\n';
         return 1;
