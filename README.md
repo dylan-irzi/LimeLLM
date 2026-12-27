@@ -4,6 +4,17 @@ Motor de inferencia local para **Gemma 4 E2B** en **Orange Pi 5 de 8 GB** (RK358
 
 No usa llama.cpp: el motor, el tokenizador y el lector GGUF son propios. ggml (MIT) va vendorizado en `vendor/ggml`.
 
+El proyecto busca ejecutar motores de LLM en la Orange Pi 5: medir qué modelos caben en sus 8 GB, qué velocidad dan con la NPU del RK3588S y qué parte del trabajo conviene dejar a cada unidad.
+
+## Modelos probados
+
+| Modelo | Para qué | Archivos |
+|---|---|---|
+| Gemma 4 E2B-it (Q4_0) | Texto: lectura con NPU y CPU, escritura en los A76 | `gemma-4-E2B-it-Q4_0.gguf` |
+| Gemma 4 E2B-it, borrador oficial | Acelera la escritura con el modelo grande | `gemma-4-E2B-it-assistant-q8_0.gguf` |
+| Gemma 4 E2B-it, proyector de imagen | Preguntas sobre fotos | `mmproj-gemma-4-E2B-it-BF16.gguf` |
+| SenseNova-Decision-4B (Q4_K_M) | Decisiones: probabilidades de opciones y cajas, sin texto | `SenseNova-Decision-4B-Q4_K_M.gguf` + `mmproj-SenseNova-Decision-4B-F16.gguf` |
+
 ## Qué hace
 
 - **Texto:** lee textos largos con NPU y CPU a la vez, y genera la respuesta con los cores A76.
